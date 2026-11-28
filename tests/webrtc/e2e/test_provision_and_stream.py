@@ -5,13 +5,11 @@ This is the full first-run path end to end: build + flash the firmware,
 `wifi-reset` any previous provisioning and check the board then waits for USB
 provisioning without opening a setup access point, provision fresh through the
 browser over USB (a failed first attempt must not open one either), verify
-Wi-Fi recovery and camera password changes, check the local viewer demands the
-camera password, confirm the board reaches the default public signaling server,
+Wi-Fi recovery and reapply the configured camera password. Check that the local
+viewer requires the password and that the board reaches the public signaling server,
 then drive a real browser against a local static build of the site to
 confirm it streams, that live setting changes reach the camera, and that
-Save ("apply") persists on the camera while Reset to Default changes only live settings. No Wi-Fi
-credentials are stored on disk; the random camera password lives only in
-this process's memory.
+Save ("apply") persists on the camera while Reset to Default changes only live settings.
 
 Runs once per board listed in tests/webrtc/config/e2e.yaml (see tests/webrtc/e2e/conftest.py);
 each board's USB port is auto-detected, since it can change between runs.
@@ -34,8 +32,6 @@ import time
 
 import serial
 from playwright.sync_api import expect, sync_playwright
-
-from conftest import Secret
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -184,9 +180,9 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
 
         open_setup()
         # A failed first join leaves the board waiting for USB, not broadcasting setup Wi-Fi.
-        connect('missing-' + secrets.token_hex(8), '', Secret(secrets.token_urlsafe(24)))
+        connect('missing-' + secrets.token_hex(8), '', camera_password)
         expect(status).to_contain_text('Could not connect', timeout=60000)
-        connect(ssid, wifi_password, Secret(secrets.token_urlsafe(24)))
+        connect(ssid, wifi_password, camera_password)
         expect(status).to_have_text('Connected. Your settings are saved.', timeout=195000)
         expect(setup.locator('#local-viewer-link')).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
@@ -239,10 +235,9 @@ def discover(port, lines):
     return camera[1], local[1], console
 
 
-def test_provision_and_stream(board, wifi_credentials, tmp_path):
+def test_provision_and_stream(board, board_credentials, tmp_path):
     device, port = board['device'], board['port']
-    wifi_ssid, wifi_password = wifi_credentials
-    camera_password = Secret(secrets.token_urlsafe(24))  # Disposable; never written to disk.
+    wifi_ssid, wifi_password, camera_password = board_credentials
 
     print('Building firmware…', flush=True)
     run([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], stage='Firmware build')
@@ -264,7 +259,7 @@ def test_provision_and_stream(board, wifi_credentials, tmp_path):
         http_server = ThreadingHTTPServer(('127.0.0.1', 0), partial(QuietHandler, directory=str(site_output)))
         Thread(target=http_server.serve_forever, daemon=True).start()
         site_url = f'http://127.0.0.1:{http_server.server_port}/'
-        print('Testing browser USB provisioning, Wi-Fi recovery and password changes…', flush=True)
+        print('Testing browser USB provisioning, Wi-Fi recovery and camera password setup…', flush=True)
         provision_in_browser(site_url, board['browser'], port, wifi_ssid, wifi_password, camera_password)
         print('Waiting for the camera to reach the public signaling server…', flush=True)
         camera_id, local_url, console = discover(port, diagnostics)

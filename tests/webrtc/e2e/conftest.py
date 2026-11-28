@@ -1,5 +1,4 @@
 """Hardware fixtures for the configured ESP32 board tests."""
-import getpass
 import os
 from pathlib import Path
 import re
@@ -10,9 +9,11 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 TESTS_CONFIG = ROOT / "tests" / "webrtc" / "config"
-TESTS_SECRETS = ROOT / "tests" / ".secrets"
 sys.path.insert(0, str(ROOT / "python"))
 from esp32_workspace.flashing import detect_port  # noqa: E402
+
+sys.path.insert(0, str(TESTS_CONFIG.parent))
+from conftest_helpers import BOARD_CREDENTIAL_ENV, credential_redactor  # noqa: E402
 
 _terminal = None
 
@@ -39,6 +40,13 @@ def pytest_runtest_logreport(report):
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
+    redact = credential_redactor(os.environ.get(name) for name in BOARD_CREDENTIAL_ENV)
+    report.sections = [(name, redact(content)) for name, content in report.sections]
+    if report.longrepr is not None:
+        original = report.longreprtext
+        redacted = redact(original)
+        if redacted != original:
+            report.longrepr = redacted
     xml_path = item.config.getoption('xmlpath')
     if report.failed and xml_path:
         # Write in the worker immediately; xdist can delay captured terminal
@@ -118,27 +126,9 @@ def board(request):
     return info
 
 
-def _read_secret(name):
-    try:
-        return (TESTS_SECRETS / name).read_text().rstrip("\r\n") or None
-    except OSError:
-        return None
-
-
 @pytest.fixture(scope="session")
-def wifi_credentials():
-    # Never read from tests/webrtc/config/e2e.yaml: that file is tracked. Precedence:
-    # environment, then the ignored tests/.secrets files, then an interactive
-    # prompt as a last resort.
-    ssid = os.environ.get("E2E_WIFI_SSID") or _read_secret("wifi_ssid")
-    password = os.environ.get("E2E_WIFI_PASSWORD") or _read_secret("wifi_password")
-    if not (ssid and password):
-        try:
-            ssid = ssid or input("Wi-Fi SSID: ")
-            password = password or getpass.getpass("Wi-Fi password: ")
-        except OSError as error:
-            raise pytest.UsageError(
-                "Set E2E_WIFI_SSID/E2E_WIFI_PASSWORD, put them in tests/.secrets/wifi_ssid and "
-                "tests/.secrets/wifi_password, or run with -s to enter them interactively"
-            ) from error
-    return Secret(ssid), Secret(password)
+def board_credentials():
+    try:
+        return tuple(Secret(os.environ[name]) for name in BOARD_CREDENTIAL_ENV)
+    except KeyError:
+        raise pytest.UsageError("Run hardware tests with tests/webrtc/boards_test.sh") from None

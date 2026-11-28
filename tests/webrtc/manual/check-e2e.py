@@ -51,7 +51,7 @@ window.RTCPeerConnection=class extends NativePeer{
     page.get_by_role('button', name='Connect camera', exact=True).click()
     try:
         # The camera checks the proof; the page drops the typed password at once.
-        expect(page.get_by_label('Camera password', exact=True)).to_have_value('')
+        assert page.get_by_label('Camera password', exact=True).input_value() == '', 'The password stayed in the form'
         assert password not in page.content(), 'The password appears in the page HTML'
         if args.reject or args.unauthenticated:
             expect(page.get_by_test_id('remote-status')).to_contain_text('authentication required' if args.unauthenticated else 'Camera not found', timeout=60000)

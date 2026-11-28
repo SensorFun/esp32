@@ -55,15 +55,19 @@ in each board's build directory. Containers publish no ports. Each worker builds
 the website into a private temporary directory and serves it on its own host
 loopback port; tests do not modify the development website's `site/dist` output.
 
-Wi-Fi credentials come from `E2E_WIFI_SSID` / `E2E_WIFI_PASSWORD`, or ignored
-`tests/.secrets/wifi_ssid` / `tests/.secrets/wifi_password` files. If necessary,
-the launcher prompts once before starting workers. Credentials are never passed
-in command-line arguments. The tests replace board provisioning and use random
-camera passwords held only in memory. Automated USB provisioning reads its
-credentials from stdin without opening a terminal or printing prompts.
-Provision your preferred camera password
-again after testing. Camera settings are restored at the end of persistence
-tests.
+Create the ignored `tests/.secrets/e2e.yaml` file with three quoted strings:
+
+```yaml
+wifi_ssid: "your Wi-Fi network"
+wifi_password: "your Wi-Fi password"
+camera_password: "your camera password"
+```
+
+The launcher reads this file once and passes the credentials to the workers
+without including them in command-line arguments. Use a camera password of
+12–96 UTF-8 bytes. The tests replace board provisioning and leave the configured
+camera password on each board. Camera settings are restored at the end of
+persistence tests.
 
 Useful commands:
 

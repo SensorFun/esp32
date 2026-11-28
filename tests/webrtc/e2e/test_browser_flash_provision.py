@@ -21,8 +21,7 @@ Chromium's Web Serial port chooser cannot be automated, so a small bridge
 gives the page a SerialPort-like object backed by pyserial on the real port.
 It reports the adapter's real USB IDs (esptool-js picks its reset method from
 them) and supports the signals, break and baud-rate changes esptool-js uses.
-Wi-Fi credentials come from the hardware fixtures and are never written to
-disk or logs; the random camera password lives only in this process.
+The launcher supplies Wi-Fi and camera credentials from the private E2E YAML file.
 """
 import re
 import secrets
@@ -39,8 +38,6 @@ from pathlib import Path
 import serial
 from serial.tools import list_ports
 from playwright.sync_api import expect, sync_playwright
-
-from conftest import Secret
 
 ROOT = Path(__file__).resolve().parents[3]
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
@@ -259,10 +256,9 @@ def check_local_password(browser, viewer, camera_password):
         context.close()
 
 
-def test_browser_flash_then_usb_provision(board, wifi_credentials):
+def test_browser_flash_then_usb_provision(board, board_credentials):
     device, port, board_id = board['device'], board['port'], board['board']
-    ssid, wifi_password = wifi_credentials
-    camera_password = Secret(secrets.token_urlsafe(24))  # Disposable; never written to disk.
+    ssid, wifi_password, camera_password = board_credentials
 
     print('Building firmware…', flush=True)
     if subprocess.call([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], cwd=ROOT):
