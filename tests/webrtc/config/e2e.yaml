@@ -7,3 +7,7 @@
 devices: [esp32_cam, esp32s3_wroom, esp32s3_goouuu]
 # Installed Chromium executable; required, no auto-detection.
 browser: /root/.cache/ms-playwright/chromium-1255/chrome-linux64/chrome
+# Wi-Fi driver the launcher loads to join the cameras' Wi-Fi when no Wi-Fi
+# adapter is up (it is unloaded again afterwards). Leave empty if the adapter
+# is always available.
+wifi_module: rtl8723be

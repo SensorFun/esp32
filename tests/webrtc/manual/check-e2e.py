@@ -1,12 +1,19 @@
-"""Exercise a real camera via public signaling from the local static frontend."""
+"""Exercise a real camera through the website's remote viewer and public signaling.
+
+With E2E_BROWSER_WS set the browser runs on a test VM with its own
+public IP (see browser_launch.py); --remote-user then also requires
+the video path to use public addresses, as for a viewer on another network.
+"""
 import argparse
 import getpass
+import re
 import sys
 import time
 from playwright.sync_api import sync_playwright, expect
+from browser_launch import open_browser
 from camera_panel import check_settings_panel, set_control  # noqa: E402
 parser = argparse.ArgumentParser(description=__doc__)
-parser.add_argument('--browser', required=True)
+parser.add_argument('--browser', help='Chromium executable when no remote browser server is set')
 parser.add_argument('--url', required=True)
 parser.add_argument('--mac', help='Camera Wi-Fi MAC; connect without USB dropdown discovery')
 parser.add_argument('--camera', help='Camera label from the launcher')
@@ -14,10 +21,11 @@ parser.add_argument('--password-stdin', action='store_true', help='Read password
 parser.add_argument('--reject', action='store_true', help='Expect authentication rejection and no frames/settings')
 parser.add_argument('--unauthenticated', action='store_true', help='Attempt camera commands without authenticating')
 parser.add_argument('--replay', action='store_true', help='Replay a previous session proof when reconnecting')
+parser.add_argument('--remote-user', action='store_true', help='Require a public (non-LAN) path between browser and camera')
 args = parser.parse_args()
 password = sys.stdin.readline().rstrip('\r\n') if args.password_stdin else getpass.getpass('Camera password: ')
 with sync_playwright() as p:
-    browser = p.chromium.launch(executable_path=args.browser, args=['--no-sandbox'])
+    browser = open_browser(p, args.browser)
     page = browser.new_page()
     requests = []
     page.on('request', lambda request: requests.append(request.url))
@@ -69,6 +77,17 @@ window.RTCPeerConnection=class extends NativePeer{
                 raise RuntimeError(page.get_by_test_id('remote-status').inner_text())
             page.wait_for_timeout(200)
         else: raise TimeoutError('No camera image within 60 seconds')
+        # host/srflx/prflx = direct peer-to-peer path; relay = through a TURN server.
+        path = page.evaluate("""async()=>{const stats=await window.__testPeer.getStats();let pair;
+          stats.forEach(r=>{if(r.type==='transport'&&r.selectedCandidatePairId)pair=stats.get(r.selectedCandidatePairId);});
+          if(!pair)stats.forEach(r=>{if(r.type==='candidate-pair'&&r.nominated&&r.state==='succeeded')pair=r;});
+          if(!pair)return null;const local=stats.get(pair.localCandidateId),remote=stats.get(pair.remoteCandidateId);
+          return {local:local.candidateType,remote:remote.candidateType,protocol:local.protocol,address:remote.address||''};}""")
+        print('ICE path:', f"browser {path['local']}/{path['protocol']} <-> camera {path['remote']}" if path else 'unknown')
+        if args.remote_user:
+            assert path, 'No selected ICE candidate pair'
+            assert not re.match(r'^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd]|fe80)', path['address'], re.I), \
+                'The browser reached the camera over a private LAN address, not as a remote user'
         assert not any('localhost:8787' in url or '/cameras' in url or '/session/' in url for url in requests), 'Unexpected signaling bridge request'
         panel = page.locator('.remote-settings')
         expect(panel.get_by_role('combobox', name='contrast', exact=True)).to_be_visible(timeout=10000)

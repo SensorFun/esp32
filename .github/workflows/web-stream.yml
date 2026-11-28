@@ -1,0 +1,48 @@
+name: Live website stream test
+
+# Streams each camera through https://esp32.sensorfun.net/ for 5 seconds from a
+# GitHub-hosted runner, which has its own public IP like a remote viewer, then
+# disconnects. Run it by hand; the cameras must be powered and online.
+# Repository secrets needed (both secrets, so neither appears in logs):
+#   E2E_CAMERA_IDS       camera IDs, separated by spaces
+#   E2E_CAMERA_PASSWORD  the cameras' password
+# The test labels cameras "camera 1", "camera 2", … and uploads no artifacts.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stream:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Chromium
+        run: uv run --no-project --with 'playwright==1.65.2' playwright install --with-deps chromium chromium-headless-shell
+      - name: Stream each camera
+        env:
+          CAMERAS: ${{ secrets.E2E_CAMERA_IDS }}
+          E2E_CAMERA_PASSWORD: ${{ secrets.E2E_CAMERA_PASSWORD }}
+        run: |
+          args=()
+          for id in ${CAMERAS}; do
+            # GitHub masks a secret's whole value; also mask each ID on its own,
+            # in the forms a MAC address can be written.
+            upper="${id^^}"
+            colons="$(sed 's/../&:/g; s/:$//' <<< "${upper}")"
+            dashes="${colons//:/-}"
+            for form in "${upper}" "${upper,,}" "${colons}" "${colons,,}" "${dashes}" "${dashes,,}"; do
+              echo "::add-mask::${form}"
+            done
+            args+=(--camera "${id}")
+          done
+          if [ "${#args[@]}" -eq 0 ]; then
+            echo "Set the repository secret E2E_CAMERA_IDS" >&2
+            exit 1
+          fi
+          tests/webrtc/web_test.sh --browser local "${args[@]}"

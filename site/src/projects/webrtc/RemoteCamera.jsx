@@ -68,8 +68,22 @@ export function RemoteCamera({ onSessionState }) {
     connection.current = null;
     if (session) {
       clearInterval(session.heartbeat); clearTimeout(session.timeout);
-      session.socket?.close({ notifyPeer: Boolean(session.peer) }); session.channel?.close(); session.peer?.close();
       if (session.url) URL.revokeObjectURL(session.url);
+      const close = () => { session.socket?.close({ notifyPeer: Boolean(session.peer) }); session.channel?.close(); session.peer?.close(); };
+      const channel = session.channel;
+      if (session.authenticated && channel?.readyState === 'open') {
+        // Tell the camera over the reliable channel and wait until it closes the
+        // channel, which confirms it got the message. Closing at once would rely
+        // on the browser's own closing packets, which Wi-Fi can lose, leaving
+        // the camera busy for the next connection.
+        try { channel.send(JSON.stringify({ op: 'disconnect' })); } catch { /* closing anyway */ }
+        const started = Date.now();
+        const wait = () => {
+          if (channel.readyState !== 'open' || Date.now() - started >= 1500) close();
+          else setTimeout(wait, 50);
+        };
+        wait();
+      } else close();
     }
     logs.current?.recordBrowser(message);
     setState('idle'); setSettings(null); setTransport('—'); setFps(0); setStatus(message);

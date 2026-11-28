@@ -256,13 +256,16 @@ def check_local_password(browser, viewer, camera_password):
         context.close()
 
 
-def test_browser_flash_then_usb_provision(board, board_credentials):
+def test_browser_flash_then_usb_provision(board, board_credentials, request):
     device, port, board_id = board['device'], board['port'], board['board']
     ssid, wifi_password, camera_password = board_credentials
 
-    print('Building firmware…', flush=True)
-    if subprocess.call([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], cwd=ROOT):
-        raise RuntimeError('Firmware build failed')
+    if request.config.getoption('--firmware-prebuilt'):
+        print('Using the firmware the launcher built', flush=True)
+    else:
+        print('Building firmware…', flush=True)
+        if subprocess.call([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], cwd=ROOT):
+            raise RuntimeError('Firmware build failed')
     # Inside the site folder, which the dev server may serve files from.
     cache_dir = Path(tempfile.mkdtemp(prefix='.vite-test-', dir=ROOT / 'site' / 'node_modules'))
     try:

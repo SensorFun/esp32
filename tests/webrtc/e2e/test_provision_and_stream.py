@@ -184,7 +184,9 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
         expect(status).to_contain_text('Could not connect', timeout=60000)
         connect(ssid, wifi_password, camera_password)
         expect(status).to_have_text('Connected. Your settings are saved.', timeout=195000)
-        expect(setup.locator('#local-viewer-link')).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
+        link = setup.locator('#local-viewer-link')
+        expect(link).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
+        advertised = link.get_attribute('href')
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         close_setup()
         open_setup()  # The saved camera password is kept; the page no longer asks for it.
@@ -195,6 +197,9 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
         expect(setup.get_by_role('checkbox', name='Change camera password')).to_be_visible()
         connect(ssid, wifi_password, camera_password)
         expect(status).to_have_text('Connected. Your settings are saved.', timeout=195000)
+        # The link shown after the last successful setup is the one a user opens.
+        expect(link).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
+        advertised = link.get_attribute('href')
         close_setup()
         open_setup()
         connect('missing-' + secrets.token_hex(8), '')
@@ -204,6 +209,7 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
     output = transcript.decode(errors='replace')
     assert 'Wi-Fi connection unavailable; waiting for USB provisioning' in output, 'The failed join was not reported'
     assert_no_access_point(output)
+    return advertised
 
 
 def discover(port, lines):
@@ -235,12 +241,15 @@ def discover(port, lines):
     return camera[1], local[1], console
 
 
-def test_provision_and_stream(board, board_credentials, tmp_path):
+def test_provision_and_stream(board, board_credentials, tmp_path, request):
     device, port = board['device'], board['port']
     wifi_ssid, wifi_password, camera_password = board_credentials
 
-    print('Building firmware…', flush=True)
-    run([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], stage='Firmware build')
+    if request.config.getoption('--firmware-prebuilt'):
+        print('Using the firmware the launcher built', flush=True)
+    else:
+        print('Building firmware…', flush=True)
+        run([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], stage='Firmware build')
     print('Flashing board…', flush=True)
     run([sys.executable, 'tools/flash.py', 'project=webrtc', f'device={device}', f'port={port}'], stage='Firmware flash')
 
@@ -260,9 +269,11 @@ def test_provision_and_stream(board, board_credentials, tmp_path):
         Thread(target=http_server.serve_forever, daemon=True).start()
         site_url = f'http://127.0.0.1:{http_server.server_port}/'
         print('Testing browser USB provisioning, Wi-Fi recovery and camera password setup…', flush=True)
-        provision_in_browser(site_url, board['browser'], port, wifi_ssid, wifi_password, camera_password)
+        local_url = provision_in_browser(site_url, board['browser'], port, wifi_ssid, wifi_password, camera_password)
+        print(f'Provisioning advertised the local viewer link {local_url}', flush=True)
         print('Waiting for the camera to reach the public signaling server…', flush=True)
-        camera_id, local_url, console = discover(port, diagnostics)
+        camera_id, logged_url, console = discover(port, diagnostics)
+        assert logged_url == local_url, f'The board serves {logged_url}, not the advertised link {local_url}'
         print('Provisioned camera ID:', camera_id, flush=True)
 
         def drain():
@@ -290,7 +301,7 @@ def test_provision_and_stream(board, board_credentials, tmp_path):
         assert not reader.is_alive(), 'USB diagnostic reader did not stop'
         console.close()
         print('Testing HTTPS assets and camera reconnects across restarts…', flush=True)
-        run([sys.executable, 'tests/webrtc/manual/check_https_reconnect.py', '--port', port,
+        run([sys.executable, 'tests/webrtc/manual/check_https_reconnect.py', '--port', port, '--url', local_url,
              '--browser', board['browser'], '--cycles', '3', '--password-stdin'],
             stage='Local HTTPS, camera password and reconnect checks', input=camera_password + '\n', text=True)
         print('Testing randomized settings across board restarts…', flush=True)

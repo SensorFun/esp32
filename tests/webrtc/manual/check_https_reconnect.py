@@ -76,6 +76,7 @@ def check_password_required(page, url):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--port', required=True)
+    parser.add_argument('--url', help='Local viewer link advertised after provisioning; each reboot must serve it')
     parser.add_argument('--browser')
     parser.add_argument('--cycles', type=int, default=5)
     add_password_argument(parser)
@@ -91,6 +92,9 @@ def main():
         try:
             for cycle in range(args.cycles):
                 url, _, console = identity(args.port)
+                if args.url and url != args.url:
+                    console.close()
+                    raise AssertionError(f'After reboot {cycle + 1} the board serves {url}, not the advertised link {args.url}')
                 context = browser.new_context(ignore_https_errors=True)
                 try:
                     page = context.new_page()

@@ -87,6 +87,10 @@ def _board_name(device):
 def pytest_addoption(parser):
     parser.addoption('--board-port', action='append', default=[], help='USB port override as DEVICE=PATH')
     parser.addoption('--board-device', action='append', help='Select a device from tests/webrtc/config/e2e.yaml')
+    # Set by boards_launcher.py, which builds every board before the browsers
+    # start: a build container adds and removes a network interface, and
+    # Chromium aborts page loads in flight with net::ERR_NETWORK_CHANGED.
+    parser.addoption('--firmware-prebuilt', action='store_true', help='Skip the per-test firmware build')
 
 
 def pytest_generate_tests(metafunc):

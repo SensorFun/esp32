@@ -61,7 +61,9 @@ with sync_playwright() as p, ExitStack() as serial_handles:
         if usb:
             usb.pop().close()
         url, _, console = identity(args.port)
-        args.url = url
+        # --url is the link advertised after provisioning; every reboot must
+        # serve the viewer at that same address.
+        assert url == args.url, f'After reboot the board serves {url}, not the advertised link {args.url}'
         # Keep the adapter attached throughout the viewer session. Closing it
         # can change DTR/RTS, and would also discard all runtime diagnostics.
         usb.append(console)
@@ -147,7 +149,14 @@ with sync_playwright() as p, ExitStack() as serial_handles:
             try:
                 wait_js(page, "expected=>{const s=window.snapshot;if(s?.type!=='settings')return false;const actual={resolution:s.resolution,stream_images:s.stream_images,timing_profile:s.timing_profile,...Object.fromEntries(s.controls.filter(c=>c.supported).map(c=>[c.name,c.value]))};return Object.entries(expected).every(([key,value])=>actual[key]===value)}", arg=settings)
             except TimeoutError:
-                actual = page.evaluate('window.snapshot')
+                diagnostics = page.evaluate("""() => ({
+                    snapshot: window.snapshot,
+                    channel: channel?.readyState,
+                    status: document.querySelector('#status').textContent,
+                    commands: window.commands.slice(-6),
+                })""")
+                actual = diagnostics.pop('snapshot')
+                print('Settings readback diagnostics:', diagnostics, flush=True)
                 if actual and actual.get('type') == 'settings':
                     reported = values(actual)
                     print('Settings mismatch (requested, reported):', {k: (v, reported.get(k)) for k, v in settings.items() if reported.get(k) != v}, flush=True)
@@ -179,9 +188,11 @@ with sync_playwright() as p, ExitStack() as serial_handles:
             check_manual_recording(page)
             panel.get_by_role('button', name='Reset to Default', exact=True).click()
             wait_js(page, "window.snapshot?.reset===true && window.snapshot.stream_images===1 && document.querySelector('#preview').naturalWidth>0", timeout=20000)
-            apply(page, original)
             print('PASS: streaming stops live, stays off after reboot, and defaults resume the preview', flush=True)
 
+            # Keep the settings channel clear of JPEG traffic during the save
+            # and reboot rounds. The streaming checks above exercise both states.
+            apply(page, {**original, 'stream_images': 0})
             for iteration in range(args.rounds):
                 metadata = page.evaluate('window.snapshot')
                 current = values(metadata)

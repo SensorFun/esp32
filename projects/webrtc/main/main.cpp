@@ -54,6 +54,11 @@ constexpr size_t CHUNK = 2048;
 // minutes without any message and only then disconnects it. Recording
 // transfers count as activity too. Closed tabs disconnect at once.
 constexpr int64_t PEER_IDLE_US = 5 * 60 * 1000000LL;
+// A browser's close can be lost on Wi-Fi, leaving a dead session that would
+// otherwise refuse every viewer until PEER_IDLE_US. A new viewer may take over
+// a session that has sent nothing for three missed pings; an active viewer is
+// never interrupted.
+constexpr int64_t PEER_TAKEOVER_US = 15 * 1000000LL;
 // Bulk traffic (video, recording downloads) is not rate limited. Each worker
 // pass sends up to 24 KiB, and a burst ends early when the SCTP send cache or
 // the Wi-Fi TX queue is full, so the loop can service acknowledgements and
@@ -101,7 +106,9 @@ std::deque<std::string> replies;
 // Every viewer, local or remote, proves the camera password before it
 // receives frames, settings or recordings.
 RemoteAuth peer_auth;
-bool channel_ready = false, failed = false, remote_peer = false;
+// viewer_left: the authenticated viewer sent "disconnect"; the worker closes
+// the peer outside esp_peer's callbacks.
+bool channel_ready = false, failed = false, remote_peer = false, viewer_left = false;
 uint16_t stream_id;
 int64_t activity = 0, next_logs = 0;
 extern const unsigned char page_start[] asm("_binary_viewer_html_start");
@@ -335,7 +342,11 @@ int on_data(esp_peer_data_frame_t *frame, void *) {
     const cJSON *op = cJSON_GetObjectItemCaseSensitive(request, "op");
     // Keep the receive callback short. Sensor I/O, NVS writes, and SD access
     // run only after the peer loop returns and releases its transport locks.
-    if (!(cJSON_IsString(op) && !strcmp(op->valuestring, "ping"))) {
+    if (cJSON_IsString(op) && !strcmp(op->valuestring, "disconnect")) {
+        // Delivered reliably over the data channel, unlike the browser's
+        // closing packets, which Wi-Fi can lose; frees the camera at once.
+        viewer_left = true;
+    } else if (!(cJSON_IsString(op) && !strcmp(op->valuestring, "ping"))) {
         if (commands.size() < 16) commands.emplace_back(std::move(text));
         else {
             cJSON *reply = cJSON_CreateObject();
@@ -355,7 +366,18 @@ void close_peer() {
     if (peer) { esp_peer_close(peer); peer = nullptr; }
     playback_active = false;
     stop_transfer();
-    answer.clear(); replies.clear(); commands.clear(); peer_offer.clear(); peer_auth.clear(); failed = false; remote_peer = false;
+    answer.clear(); replies.clear(); commands.clear(); peer_offer.clear(); peer_auth.clear(); failed = false; remote_peer = false; viewer_left = false;
+}
+// True when no viewer holds the camera, closing a silent session first so a
+// new viewer can take over (see PEER_TAKEOVER_US). Call with the lock held.
+bool viewer_slot_free() {
+    if (!peer) return true;
+    const int64_t silent = esp_timer_get_time() - activity;
+    if (silent <= PEER_TAKEOVER_US) return false;
+    diagnostic_event("warning", "Closing a silent viewer session for a new viewer");
+    ESP_LOGW(TAG, "New viewer takes over a session silent for %lld ms", silent / 1000);
+    close_peer();
+    return true;
 }
 esp_err_t respond(httpd_req_t *r, const char *status, const char *body) {
     httpd_resp_set_status(r, status);
@@ -407,7 +429,7 @@ esp_err_t session(httpd_req_t *r) {
         httpd_resp_set_hdr(r, "Cache-Control", "no-store");
         return httpd_resp_send(r, answer.data(), answer.size());
     }
-    if (peer) return respond(r, "409 Conflict", "{\"error\":\"One browser at a time; disconnect the other viewer, or wait up to 5 minutes if its connection was lost\"}");
+    if (!viewer_slot_free()) return respond(r, "409 Conflict", "{\"error\":\"One browser at a time; disconnect the other viewer, or try again in 15 seconds if its connection was lost\"}");
     if (!RemoteAuth::configured()) return respond(r, "403 Forbidden", "{\"error\":\"Set a camera password over USB before viewing\"}");
     if (RemoteAuth::blocked()) return respond(r, "429 Too Many Requests", "{\"error\":\"Too many wrong passwords; wait 30 seconds\"}");
     if (!r->content_len || r->content_len > 16384) return respond(r, "400 Bad Request", "{}");
@@ -467,7 +489,7 @@ void remote_events() {
     RemoteEvent event;
     while (remote_receive(event)) {
         if (event.type == 4 && event.data == "connect") {
-            if (peer) { remote_send(4, "busy"); continue; }
+            if (!viewer_slot_free()) { remote_send(4, "busy"); continue; }
             esp_peer_ice_server_cfg_t ice{}; remote_ice(ice);
             cJSON *ready = cJSON_CreateObject();
             cJSON_AddStringToObject(ready, "type", "ready");
@@ -492,7 +514,7 @@ void remote_events() {
             continue;
         }
         if (event.type == 1 && !remote_peer) {
-            if (peer) { remote_send(4, "busy"); continue; }
+            if (!viewer_slot_free()) { remote_send(4, "busy"); continue; }
             if (!RemoteAuth::configured()) { remote_send(4, "password_not_configured"); continue; }
             if (RemoteAuth::blocked()) { remote_send(4, "authentication_rate_limited"); continue; }
             peer_offer = event.data;
@@ -768,6 +790,11 @@ void worker(common::Application &app) {
                          unsigned(heap_caps_get_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
                          unsigned(heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)),
                          unsigned(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)));
+            }
+            if (peer && viewer_left) {
+                if (fb) { camera_frame_return(fb); fb = nullptr; }
+                ESP_LOGI(TAG, "Viewer disconnected");
+                close_peer();
             }
             if (peer && (failed || peer_auth.expired(now) || now - activity > PEER_IDLE_US)) {
                 if (fb) { camera_frame_return(fb); fb = nullptr; }

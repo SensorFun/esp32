@@ -55,6 +55,15 @@ in each board's build directory. Containers publish no ports. Each worker builds
 the website into a private temporary directory and serves it on its own host
 loopback port; tests do not modify the development website's `site/dist` output.
 
+The launcher joins this computer to the cameras' Wi-Fi (`wifi_ssid`) for the
+run, so the local viewer checks can reach the boards' LAN addresses. It adds a
+temporary NetworkManager connection that never becomes the default route and
+ignores the Wi-Fi's DNS: only the Wi-Fi subnet is routed over Wi-Fi, and other
+services keep using the wired connection. The password is not saved, and the
+connection is deleted afterwards. If no Wi-Fi adapter is up, the launcher loads
+`wifi_module` from `tests/webrtc/config/e2e.yaml` and unloads it again at the end.
+It runs as root (or a user allowed to use `nmcli` and `modprobe`).
+
 Create the ignored `tests/.secrets/e2e.yaml` file with three quoted strings:
 
 ```yaml
@@ -77,7 +86,52 @@ tests/webrtc/boards_test.sh --device <configured-device>
 tests/webrtc/boards_test.sh --help
 ```
 
-`--collect-only` does not access USB, Docker or credentials.
+`--collect-only` does not access USB, Docker, Wi-Fi or credentials.
+
+## Live website stream test
+
+`tests/webrtc/web_test.sh` checks the real website as a remote viewer would. For
+each camera, one at a time, it opens https://esp32.sensorfun.net/projects/webrtc,
+connects with the camera password, streams for 5 seconds and disconnects. It
+fails unless frames keep arriving and the video path is direct (STUN only, no
+relay) between public addresses. Run it after `boards_test.sh` has provisioned
+the boards; it does not flash or change them.
+
+The browser must not share this computer's public IP, so by default it runs on a
+Debian or Ubuntu test VM over SSH with the dedicated key `~/.ssh/esp32_e2e_vm`;
+only SSH is opened on the VM. Camera IDs are read from the boards over USB, and
+the launcher first checks that the browser's public IP is the VM's, not this
+computer's. Add the key's public half to the VM user's `~/.ssh/authorized_keys`
+and the VM to `tests/.secrets/e2e.yaml`:
+
+```yaml
+viewer_vm:
+  host: "VM external IP"
+  user: "VM user name"
+```
+
+`--setup-vm` installs uv, Python and Playwright's Chromium in that user's home
+without root. Chromium's system libraries need root once; without passwordless
+sudo, the setup prints the single `sudo … install-deps chromium` command to run
+on the VM.
+
+```sh
+tests/webrtc/web_test.sh --setup-vm   # once per VM
+tests/webrtc/web_test.sh
+tests/webrtc/web_test.sh --device <configured-device>
+```
+
+### In CI
+
+`--browser local --camera ID` runs Chromium on the current machine and skips USB,
+for a machine that is itself a remote viewer, such as a GitHub-hosted runner. The
+password then comes from the `E2E_CAMERA_PASSWORD` environment variable when set.
+The manual workflow `.github/workflows/web-stream.yml` does this; set the
+repository variable `E2E_CAMERA_IDS` (camera IDs separated by spaces) and the
+secret `E2E_CAMERA_PASSWORD`. The cameras must be online while it runs.
+
+A VPN such as Cloudflare WARP cannot replace the VM or CI runner: its symmetric
+NAT breaks the STUN-only direct WebRTC path.
 
 ## Offline motion replay
 

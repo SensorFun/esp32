@@ -1,4 +1,9 @@
-"""Launch parallel hardware tests, or an isolated firmware build for one worker."""
+"""Launch parallel hardware tests, or an isolated firmware build for one worker.
+
+The tests use locally built firmware and a locally served website. This
+computer joins the cameras' Wi-Fi for the run (see wifi_link.py) so the local
+viewer checks can reach the boards.
+"""
 import argparse
 import fcntl
 import os
@@ -11,6 +16,7 @@ import tempfile
 import yaml
 
 from conftest_helpers import BOARD_CREDENTIAL_ENV, compose_config, credential_redactor
+import wifi_link
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'python'))
@@ -42,7 +48,7 @@ def firmware_build(device):
     return subprocess.call(command, cwd=ROOT)
 
 
-def credentials():
+def secrets_file():
     path = ROOT / 'tests/.secrets/e2e.yaml'
     try:
         values = yaml.safe_load(path.read_text(encoding='utf-8'))
@@ -52,7 +58,11 @@ def credentials():
         raise RuntimeError('tests/.secrets/e2e.yaml must contain valid UTF-8 YAML') from None
     if not isinstance(values, dict):
         raise RuntimeError('tests/.secrets/e2e.yaml must contain a mapping')
+    return values
 
+
+def credentials(values=None):
+    values = secrets_file() if values is None else values
     env = {}
     fields = (('wifi_ssid', 1, 32), ('wifi_password', 1, 64), ('camera_password', 12, 96))
     for name, (key, minimum, maximum) in zip(BOARD_CREDENTIAL_ENV, fields, strict=True):
@@ -103,6 +113,7 @@ def main():
     if not Path(config.browser).is_file():
         raise RuntimeError('Set browser in tests/webrtc/config/e2e.yaml to an installed Chromium executable')
     locks = []
+    wifi = None
     try:
         ports = []
         for device, board in zip(devices, boards):
@@ -129,12 +140,34 @@ def main():
         board_env = credentials()
         redact = credential_redactor(board_env.values())
         env = {**os.environ, **board_env}
-        print(f'Running {len(devices)} board pipelines in parallel: {", ".join(devices)}', flush=True)
-        print('Each pipeline builds, flashes, provisions, and tests its own board.', flush=True)
         reports = ROOT / 'build/board-tests'
         reports.mkdir(parents=True, exist_ok=True)
         report = Path(tempfile.mkdtemp(prefix='run-', dir=reports))
         print(f'Full test report: {report / "run.log"}', flush=True)
+        # Build every board before any browser starts: each build container adds
+        # and removes a network interface, and Chromium aborts page loads in
+        # flight with net::ERR_NETWORK_CHANGED.
+        print(f'Building firmware for {", ".join(devices)}…', flush=True)
+        builds = {}
+        for device in devices:
+            output = (report / f'build-{device}.log').open('x')
+            builds[device] = (output, subprocess.Popen([sys.executable, __file__, '--build', device], cwd=ROOT,
+                                                       stdout=output, stderr=subprocess.STDOUT))
+        failed = []
+        for device, (output, build) in builds.items():
+            if build.wait():
+                failed.append(device)
+            output.close()
+        if failed:
+            for device in failed:
+                tail = (report / f'build-{device}.log').read_text(errors='replace').splitlines()[-15:]
+                print(f'{device} firmware build failed:\n' + '\n'.join(tail), file=sys.stderr)
+            raise RuntimeError('Firmware build failed for ' + ', '.join(failed))
+        command += ['--firmware-prebuilt']
+        wifi = wifi_link.connect(board_env['E2E_WIFI_SSID'], board_env['E2E_WIFI_PASSWORD'],
+                                 config.get('wifi_module'), ROOT / 'build/board-tests/wifi.lock')
+        print(f'Running {len(devices)} board pipelines in parallel: {", ".join(devices)}', flush=True)
+        print('Each pipeline flashes, provisions, and tests its own board.', flush=True)
         command += ['--junitxml', str(report / 'results.xml'), '-o', 'junit_logging=all']
         with (report / 'run.log').open('x') as log:
             (report / 'run.log').chmod(0o600)
@@ -148,6 +181,8 @@ def main():
                     print(line, end='', flush=True)
                 return process.wait()
     finally:
+        if wifi:
+            wifi_link.disconnect(wifi)
         for lock in locks:
             lock.close()
 
