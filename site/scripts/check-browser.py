@@ -641,21 +641,89 @@ with sync_playwright() as p:
         expect(panel).not_to_be_visible()
         recordings = page.locator('sensorfan-recordings')
         expect(recordings.get_by_text(re.compile(r'SD card · 28\.32 GB free of 29\.72 GB'))).to_be_visible()
-        expect(recordings.locator('li')).to_have_count(2)
-        expect(recordings.locator('li').first).to_contain_text('0:30 · 1280 × 720 · 17.6 MB')
-        recordings.locator('li').nth(1).get_by_role('button', name=re.compile('^Play ')).click()
-        player = recordings.locator('.player img')
-        expect(player).to_be_visible()
-        # Playback starts with the first frames, while the rest is still loading.
-        page.wait_for_function("()=>{const r=document.querySelector('sensorfan-recordings');const i=r.shadowRoot.querySelector('.player img');return i&&i.complete&&i.naturalWidth===320}")
-        expect(recordings.locator('.transfer')).to_be_visible()
-        expect(recordings.locator('.transfer-text')).to_contain_text('Loading clip')
+        # Date tabs, newest first; the open day has a timeline and its clips.
+        tabs = recordings.get_by_role('tab')
+        expect(tabs).to_have_count(2)
+        expect(tabs.nth(0)).to_have_attribute('aria-selected', 'true')
+        expect(tabs.nth(0)).to_contain_text('Nov 15')
+        expect(tabs.nth(1)).to_contain_text('Nov 14')
+        for tab in tabs.all():
+            assert tab.bounding_box()['height'] >= 44
+        track = recordings.locator('.track')
+        segments = track.locator('.segment')
+        expect(segments).to_have_count(3)
+        box = recordings.locator('.scroller').bounding_box()
+        assert box['height'] >= 44 and box['x'] >= 0 and box['x'] + box['width'] <= width, box
+        expect(recordings.locator('.ticks span').first).to_be_visible()
+        rows = recordings.locator('button.clip')
+        expect(rows).to_have_count(3)
+        # The simulated camera last reported recording this clip: not playable yet.
+        expect(rows.first).to_contain_text('Recording now')
+        expect(segments.nth(2)).to_have_class(re.compile(r'\blive\b'))
+        expect(rows.nth(1)).to_contain_text('0:03 · 320 × 240')
+        for row in rows.all():
+            assert row.bounding_box()['height'] >= 44
+        # Nothing selected yet: no controls. Selecting a row shows one set.
+        expect(recordings.get_by_role('button', name='Play', exact=True)).to_have_count(0)
+        rows.nth(2).click()
+        expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
+        for name in ('Play', 'Download', 'Delete', 'Close'):
+            control = recordings.get_by_role('button', name=name, exact=True)
+            expect(control).to_have_count(1)
+            box = control.bounding_box()
+            assert box['height'] >= 44 and box['x'] >= 0 and box['x'] + box['width'] <= width, (name, box)
+        recordings.get_by_role('button', name='Close', exact=True).click()
+        expect(recordings.locator('.clip-bar')).to_have_count(0)
+        expect(rows.nth(2)).to_be_focused()
+        # Clicking a clip on the timeline plays it on the camera preview, starting
+        # while the rest still loads, with the live motion cells hidden.
+        # The two morning clips are 3 s apart: zoom in until they separate.
+        zoom_in, zoom_out = recordings.get_by_role('button', name='Zoom in', exact=True), recordings.get_by_role('button', name='Zoom out', exact=True)
+        expect(zoom_out).to_be_disabled()
+        assert zoom_in.bounding_box()['height'] >= 44
+        while zoom_in.is_enabled():
+            zoom_in.click()
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        live = page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src")
+        segments.nth(0).click()
+        page.wait_for_function("(live)=>{const i=document.querySelector('[data-testid=remote-image], #preview');return i.src&&i.src!==live&&i.complete&&i.naturalWidth===320}", arg=live)
+        expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
+        expect(segments.nth(0)).to_have_class(re.compile(r'\bselected\b'))
+        expect(overlay).to_be_hidden()
+        expect(recordings.locator('.clip-bar .transfer-text')).to_contain_text('Loading clip')
+        expect(recordings.locator('.playhead')).to_be_visible()
+        expect(recordings.get_by_role('button', name='Pause', exact=True)).to_be_visible()
+        # Like a timeline, playback continues with the day's next clip.
+        expect(rows.nth(1)).to_have_attribute('aria-pressed', 'true', timeout=20000)
+        expect(recordings.locator('.clip-bar strong')).to_contain_text('10:15:03')
+        page.wait_for_function("motionHarness.state.commands.filter(c=>c.op==='recording_download').length===2")
+        expect(recordings.get_by_role('button', name='Play', exact=True)).to_be_visible(timeout=20000)  # The day's last clip has ended.
+        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_download').length") == 2
+        expect(recordings.locator('.clip-bar .time')).to_contain_text('/ 0:03')
+        # A click inside a clip starts there: 2 s into a 4 fps clip is frame 8.
+        assert page.evaluate("()=>{const r=document.querySelector('sensorfan-recordings');r.playAt('20261115/101503.AVI',2);return r.player.index}") == 8
+        # A click between clips plays the nearest one: here the day's first.
+        while zoom_out.is_enabled():
+            zoom_out.click()
+        box = track.bounding_box()
+        page.mouse.click(box['x'] + 2, box['y'] + box['height'] / 2)
+        expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
         expect(recordings.locator('.transfer')).to_be_hidden(timeout=15000)
-        expect(recordings.locator('.player .time')).to_contain_text('/ 0:03')
         with page.expect_download() as download:
             recordings.get_by_role('button', name='Download', exact=True).click()
         assert re.fullmatch(r'camera-2026-11-1\d_\d\d-\d\d-00\.avi', download.value.suggested_filename), download.value.suggested_filename
-        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_download').length") == 1  # Download reused the played clip.
+        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_download').length") == 3  # Download reused the played clip.
+        recordings.get_by_role('button', name='Close', exact=True).click()
+        expect(recordings.locator('.clip-bar')).to_have_count(0)
+        expect(overlay).not_to_have_attribute('hidden', re.compile('.*'))
+        page.wait_for_function("()=>!document.querySelector('[data-testid=remote-image], #preview').hasAttribute('src')")
+        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_playback').at(-1).active") is False
+        # Another date: its own timeline and clips.
+        tabs.nth(1).click()
+        expect(tabs.nth(1)).to_have_attribute('aria-selected', 'true')
+        expect(segments).to_have_count(1)
+        expect(rows).to_have_count(1)
+        expect(rows.first).to_contain_text('0:03 · 320 × 240')
         if width == 390:
             page.evaluate("""() => {
                 window.screenLocks = { acquired: 0, released: 0 };
@@ -669,7 +737,8 @@ with sync_playwright() as p:
                     },
                 } });
             }""")
-            download_clip = recordings.locator('li').first.get_by_role('button', name=re.compile('^Download '))
+            rows.first.click()
+            download_clip = recordings.get_by_role('button', name='Download', exact=True)
             download_clip.click()
             page.wait_for_function('screenLocks.acquired === 1 && screenLocks.released === 0')
             recordings.get_by_role('button', name='Cancel', exact=True).click()
@@ -678,8 +747,13 @@ with sync_playwright() as p:
                 download_clip.click()
             page.wait_for_function('screenLocks.acquired === 2 && screenLocks.released === 2')
         page.once('dialog', lambda dialog: dialog.accept())
-        recordings.locator('li').first.get_by_role('button', name=re.compile('^Delete ')).click()
-        expect(recordings.locator('li')).to_have_count(1)
+        if rows.first.get_attribute('aria-pressed') != 'true':
+            rows.first.click()
+        recordings.get_by_role('button', name='Delete', exact=True).click()
+        # That date's only clip is gone, so its tab goes and the newest date opens.
+        expect(tabs).to_have_count(1)
+        expect(tabs.first).to_have_attribute('aria-selected', 'true')
+        expect(rows).to_have_count(3)
         # Formatting asks again in a modal dialog; Cancel sends nothing.
         format_button = recordings.get_by_role('button', name='Format SD card', exact=True)
         assert format_button.bounding_box()['height'] >= 44
@@ -704,7 +778,7 @@ with sync_playwright() as p:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
 
     for width in (320, 390, 768, 1440):
-        context = browser.new_context(viewport={'width': width, 'height': 900}, accept_downloads=True)
+        context = browser.new_context(viewport={'width': width, 'height': 900}, accept_downloads=True, timezone_id='UTC')  # Fixed clip dates.
         page = context.new_page()
         page.on('pageerror', lambda error: errors.append(str(error)))
         # The remote link from Wi-Fi setup fills in the camera; only the password is left.

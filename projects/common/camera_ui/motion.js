@@ -2,6 +2,10 @@
 // board's local viewer and the React website; both forward data-channel
 // messages to each element's handle() and binary chunks to recordings.binary().
 // Elements request commands with a bubbling 'camera-command' event.
+// Recordings play on the host's camera preview: sensorfan-recordings sends a
+// bubbling 'recording-frame' event whose detail.url is the frame to show (a
+// blob URL it revokes on the next frame), or null when playback ends and the
+// live picture returns.
 
 export const FILE_MAGIC = 0x454c4946;  // "FILE": recording download chunks.
 
@@ -349,8 +353,34 @@ function defineElements() {
     }
   }
 
+  // Recordings by local calendar day: date tabs, and for the chosen day a
+  // timeline of its clips. Clicking the timeline plays the clip there, from
+  // that moment, on the host's camera preview; playback continues with the
+  // day's next clip.
+  const dayKey = date => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  function dayLabel(key) {
+    if (!key) return 'Clock not set';
+    const [year, month, day] = key.split('-').map(Number);
+    const date = new Date(year, month - 1, day), today = new Date();
+    if (key === dayKey(today)) return 'Today';
+    if (key === dayKey(new Date(today.getFullYear(), today.getMonth(), today.getDate() - 1))) return 'Yesterday';
+    return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(year === today.getFullYear() ? {} : { year: 'numeric' }) });
+  }
+  const HOUR = 3600000;
+
   class Recordings extends HTMLElement {
-    constructor() { super(); this.attachShadow({ mode: 'open' }); this.list = null; this.transfer = null; this.cache = null; this.player = null; this.recording = false; this.formatting = false; this.manual = null; this.manualPending = false; this.manualError = ''; }
+    constructor() {
+      super(); this.attachShadow({ mode: 'open' });
+      this.list = null; this.transfer = null; this.cache = null; this.player = null; this.selected = null;
+      this.recording = false; this.formatting = false; this.manual = null; this.manualPending = false; this.manualError = '';
+      this.clearIndex();
+    }
+    clearIndex() {
+      // names: every clip, newest first (null until loaded); details: the camera's
+      // size, length and picture size per clip, fetched for the open day.
+      this.names = null; this.indexLoad = null; this.details = new Map(); this.infoPending = new Set();
+      this.day = null; this.active = ''; this.live = null; this.view = null; this.zoom = 1; this.center = null;
+    }
     onVisibilityChange = () => { void this.keepScreenAwake(); };
     connectedCallback() { document.addEventListener('visibilitychange', this.onVisibilityChange); }
     disconnectedCallback() {
@@ -381,18 +411,29 @@ function defineElements() {
     reset() {
       this.stopPlayer();
       this.finishTransfer();
-      this.list = null; this.cache = null; this.recording = false; this.formatting = false;
+      this.list = null; this.cache = null; this.selected = null; this.recording = false; this.formatting = false;
       this.manual = null; this.manualPending = false; this.manualError = '';
+      this.clearIndex();
       this.hidden = true; this.shadowRoot.innerHTML = '';
     }
+    dialogOpen() { return Boolean(this.shadowRoot.querySelector('dialog[open]')); }
     handle(message) {
       if (message.type === 'recordings') {
+        // Card state, manual recording and the newest clips; every change of
+        // the files (delete, format, a finished clip) also reloads the index.
         this.list = message; this.hidden = false;
         this.manual = message.manual_recording ?? this.manual;
+        for (const file of message.files || []) this.details.set(file.name, file);
         if (message.error && this.formatting) this.formatting = false;  // The camera refused to format.
+        this.loadIndex();
         // Keep an open confirmation dialog; render once it closes.
-        if (this.shadowRoot.querySelector('dialog[open]')) return;
+        if (this.dialogOpen()) return;
         this.render(); if (message.error) this.say(message.error);
+      }
+      else if (message.type === 'recording_index') this.indexArrived(message);
+      else if (message.type === 'recording_info') {
+        for (const file of message.files || []) { this.details.set(file.name, file); this.infoPending.delete(file.name); }
+        if (this.list && !this.dialogOpen()) this.render();
       }
       else if (message.type === 'download') this.downloadStarted(message);
       else if (message.type === 'motion_status' || message.type === 'manual_recording') {
@@ -404,10 +445,11 @@ function defineElements() {
         }
         const finishedManual = wasManual && this.manual === 'idle';
         if (finishedManual && message.recorder_error) this.manualError = message.recorder_error;
+        if (message.type === 'motion_status') this.live = message.recording && message.clip ? { name: message.clip, seconds: message.clip_seconds || 0 } : null;
         if (this.formatting && message.sd?.state !== 'formatting' && message.format_result) {
           // The camera clears format_result when a format starts, so its return marks the end.
           this.formatting = false;
-          this.request(0);
+          this.request();
           setTimeout(() => this.say(message.format_result), 300);
         } else if (this.list && message.sd && message.sd.state !== this.list.sd?.state) {
           this.list.sd = message.sd;
@@ -415,14 +457,60 @@ function defineElements() {
           if (card) card.textContent = cardText(message.sd);
           // A card inserted, removed or remounted while connected changes the
           // files too; the list was fetched for the previous card state.
-          if (message.sd.state !== 'formatting') this.request(0);
+          if (message.sd.state !== 'formatting') this.request();
         }
         // Refresh once a clip finishes so it appears with its final length.
-        if (((this.recording && !message.recording) || finishedManual) && this.list) this.request(finishedManual ? 0 : this.list.offset || 0);
+        if (((this.recording && !message.recording) || finishedManual) && this.list) this.request();
         this.recording = Boolean(message.recording);
         this.updateRecordingActions();
       }
     }
+    request() { command(this, { op: 'recordings', offset: 0 }); }
+    loadIndex() {
+      this.indexLoad = { names: [], next: 0 };
+      command(this, { op: 'recording_index', offset: 0 });
+    }
+    indexArrived(message) {
+      const load = this.indexLoad, names = message.names || [];
+      if (!load || message.offset !== load.next) return;  // A reply to an older request.
+      load.names.push(...names);
+      load.next += names.length;
+      if (names.length && load.next < message.total) { command(this, { op: 'recording_index', offset: load.next }); return; }
+      this.indexLoad = null;
+      this.names = load.names;
+      this.active = message.active || '';
+      // Forget details of clips that are gone or were still recording.
+      const known = new Set(this.names);
+      for (const [name, file] of this.details) if (!known.has(name) || file.recording || name === this.active) this.details.delete(name);
+      this.infoPending.clear();
+      if (this.selected && !known.has(this.selected)) this.closeClip();
+      const days = this.days();
+      if (!days.some(day => day.key === this.day)) this.day = days[0]?.key ?? null;
+      if (this.list && !this.dialogOpen()) this.render();
+    }
+    // Days newest first; each day's clips oldest first.
+    days() {
+      const groups = new Map();
+      // Until the index arrives (older firmware never sends it), the newest clips
+      // from the recordings list stand in.
+      for (const name of this.names ?? (this.list?.files || []).map(file => file.name)) {
+        const start = clipStart(name), key = start ? dayKey(start) : '';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(name);
+      }
+      // Names sort chronologically: YYYYMMDD/HHMMSS[A-Z].AVI.
+      return [...groups].map(([key, names]) => ({ key, names: names.sort() }))
+        .sort((a, b) => (a.key === '') - (b.key === '') || b.key.localeCompare(a.key));
+    }
+    requestDetails(names) {
+      const missing = names.filter(name => !this.details.has(name) && !this.infoPending.has(name));
+      for (let i = 0; i < missing.length; i += 25) {
+        const batch = missing.slice(i, i + 25);
+        for (const name of batch) this.infoPending.add(name);
+        command(this, { op: 'recording_info', names: batch });
+      }
+    }
+    stillRecording(name) { return name === this.active || name === this.live?.name || Boolean(this.details.get(name)?.recording); }
     updateRecordingActions() {
       const record = this.shadowRoot.querySelector('.record');
       if (!record) return;
@@ -436,14 +524,13 @@ function defineElements() {
       this.shadowRoot.querySelector('.format').disabled = active || stopping || this.manualPending || this.formatting ||
         Boolean(this.transfer) || !['mounted', 'error'].includes(card);
     }
-    request(offset = 0) { command(this, { op: 'recordings', offset }); }
     confirmFormat() {
       const dialog = this.shadowRoot.querySelector('dialog');
       dialog.returnValue = '';
       dialog.onclose = () => {
         if (dialog.returnValue === 'format') {
           this.formatting = true;
-          this.stopPlayer(); this.cache = null;
+          this.closeClip(); this.cache = null;
           command(this, { op: 'sd_format' });
           this.render();
           this.say('Formatting SD card… this can take a minute.');
@@ -480,7 +567,7 @@ function defineElements() {
       }
       if (message.id === undefined) return;
       Object.assign(transfer, { id: message.id, size: message.size, received: 0, stream: new AviStream(message.size) });
-      if (transfer.purpose === 'play') this.play(transfer.name, transfer.stream);  // Starts with the first frame.
+      if (transfer.purpose === 'play') this.play(transfer.name, transfer.stream, transfer.seek);  // Starts with the first frames.
       else this.progress();
     }
     downloadFinished() {
@@ -499,19 +586,21 @@ function defineElements() {
       setTimeout(() => URL.revokeObjectURL(url), 60000);
       this.say(`Saved ${link.download}`);
     }
-    fetch(name, purpose) {
-      if (this.cache?.name === name) { if (purpose === 'save') this.save(name, this.cache.blob); else this.play(name, this.cache.stream); return; }
+    fetch(name, purpose, seek = 0) {
+      if (this.cache?.name === name) { if (purpose === 'save') this.save(name, this.cache.blob); else this.play(name, this.cache.stream, seek); return; }
       if (this.transfer) {
+        if (this.transfer.name === name && purpose === 'play') this.transfer.seek = seek;
         // Saving the clip that is still streaming into the player: save it when it completes.
         if (purpose === 'save' && this.transfer.name === name) {
           this.transfer.saveWhenDone = true;
           void this.keepScreenAwake();
           this.say('The download starts when the clip has finished loading.');
+          this.render();
         }
         return;
       }
       if (purpose === 'play') command(this, { op: 'recording_playback', active: true });
-      this.transfer = { name, purpose, id: undefined, size: 0, received: 0, stream: null };
+      this.transfer = { name, purpose, seek, id: undefined, size: 0, received: 0, stream: null };
       void this.keepScreenAwake();
       this.render();
       command(this, { op: 'recording_download', name });
@@ -536,16 +625,54 @@ function defineElements() {
     stopPlayer(releasePause = true) {
       if (!this.player) return;
       clearTimeout(this.player.timer);
-      if (this.player.url) URL.revokeObjectURL(this.player.url);
+      const url = this.player.url;
       this.player = null;
+      this.showOnPreview(null);
+      if (url) URL.revokeObjectURL(url);
       if (releasePause) command(this, { op: 'recording_playback', active: false });
     }
+    showOnPreview(url) { this.dispatchEvent(new CustomEvent('recording-frame', { detail: { url }, bubbles: true, composed: true })); }
+    select(name) {
+      if (name === this.selected) return;
+      this.closeClip();
+      this.selected = name;
+      this.render();
+    }
+    // Stops the selected clip's playback, and its loading unless it is being saved.
+    closeClip(releasePause = true) {
+      const transfer = this.transfer;
+      if (transfer?.purpose === 'play' && !transfer.saveWhenDone && transfer.name === this.selected) {
+        this.finishTransfer();
+        command(this, { op: 'recording_cancel' });
+        if (!this.player && releasePause) command(this, { op: 'recording_playback', active: false });
+      }
+      this.stopPlayer(releasePause);
+      this.selected = null;
+    }
+    // Plays a clip from `seconds` in: what clicking the timeline does.
+    playAt(name, seconds = 0, releasePause = true) {
+      if (this.stillRecording(name)) { this.say('This clip is still recording.'); return; }
+      const player = this.player;
+      if (player?.name === name) {
+        clearTimeout(player.timer);
+        Object.assign(player, { seek: seconds, shown: -1, playing: true, waiting: false });
+        this.updatePlayButton();
+        this.framesArrived();
+        return;
+      }
+      const transfer = this.transfer;
+      if (transfer && transfer.name !== name && (transfer.purpose === 'save' || transfer.saveWhenDone)) { this.say('Wait until the download finishes.'); return; }
+      if (this.selected !== name) this.closeClip(releasePause);
+      this.selected = name;
+      this.fetch(name, 'play', seconds);
+    }
     // Plays a stream that may still be downloading.
-    play(name, stream) {
+    play(name, stream, seek = 0) {
       this.stopPlayer(false);
       if (stream.complete && !stream.frames.length) { command(this, { op: 'recording_playback', active: false }); this.say('This clip has no frames.'); return; }
       command(this, { op: 'recording_playback', active: true });
-      this.player = { name, stream, index: 0, shown: -1, playing: true, waiting: false, timer: 0, url: '' };
+      this.player = { name, stream, seek, index: 0, shown: -1, playing: true, waiting: false, timer: 0, url: '' };
+      this.selected = name;
       this.render();
       this.framesArrived();
     }
@@ -553,21 +680,42 @@ function defineElements() {
     framesArrived() {
       const player = this.player;
       if (!player) return;
-      const range = this.shadowRoot.querySelector('.player input[type=range]');
-      if (range) range.max = Math.max(0, (player.stream.totalFrames || player.stream.frames.length) - 1);
-      if (player.shown < 0 && player.stream.frames.length) { this.showFrame(0); this.schedule(); }
-      else if (player.waiting && player.index + 1 < player.stream.frames.length) { player.waiting = false; this.schedule(); }
-      else if (player.shown < 0 || player.waiting) this.updateTime();
-      if (player.stream.complete && !player.stream.frames.length) { this.stopPlayer(); this.render(); this.say('This clip has no frames.'); }
+      const stream = player.stream, frames = stream.frames.length;
+      const range = this.shadowRoot.querySelector('.clip-bar input[type=range]');
+      if (range) range.max = Math.max(0, (stream.totalFrames || frames) - 1);
+      if (player.shown < 0) {
+        // Start at the clicked moment once its frame has arrived.
+        let target = Math.round(player.seek * 1e6 / stream.frameMicros);
+        if (stream.totalFrames) target = Math.min(target, stream.totalFrames - 1);
+        if (frames > target || (stream.complete && frames)) { this.showFrame(target); this.schedule(); }
+        else this.updateTime();
+      }
+      else if (player.waiting && player.index + 1 < frames) { player.waiting = false; this.schedule(); }
+      else if (player.waiting) this.updateTime();
+      if (stream.complete && !frames) { this.stopPlayer(); this.render(); this.say('This clip has no frames.'); }
     }
     updateTime() {
-      const player = this.player, time = this.shadowRoot.querySelector('.player .time');
-      if (!player || !time) return;
-      if (player.shown < 0) { time.textContent = 'Loading clip…'; return; }
+      const player = this.player, time = this.shadowRoot.querySelector('.clip-bar .time');
+      const head = this.shadowRoot.querySelector('.playhead');
+      if (!player) { if (head) head.hidden = true; return; }
       const micros = player.stream.frameMicros, frames = player.stream.totalFrames || player.stream.frames.length;
-      const seconds = player.index * micros / 1e6, length = frames * micros / 1e6;
+      const seconds = (player.shown < 0 ? player.seek : player.index * micros / 1e6), length = frames * micros / 1e6;
       const start = clipStart(player.name);
-      time.textContent = `${formatDuration(seconds)} / ${formatDuration(length)}${start ? ' · ' + new Date(start.getTime() + seconds * 1000).toLocaleTimeString() : ''}${player.waiting ? ' · Buffering…' : ''}`;
+      if (time) {
+        time.textContent = player.shown < 0 ? 'Loading clip…' :
+          `${formatDuration(seconds)} / ${formatDuration(length)}${start ? ' · ' + new Date(start.getTime() + seconds * 1000).toLocaleTimeString() : ''}${player.waiting ? ' · Buffering…' : ''}`;
+      }
+      // The playhead follows the clip on the open day's timeline.
+      const view = this.view;
+      if (head) {
+        const at = start ? start.getTime() + seconds * 1000 : NaN;
+        head.hidden = !view || !(at >= view.from && at <= view.to);
+        if (!head.hidden) {
+          head.style.left = `${(at - view.from) / (view.to - view.from) * 100}%`;
+          const scroller = head.closest('.scroller'), x = (at - view.from) / (view.to - view.from) * scroller.scrollWidth;
+          if (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth) this.scrollTimelineTo(at);
+        }
+      }
     }
     showFrame(index) {
       const player = this.player;
@@ -577,14 +725,20 @@ function defineElements() {
       player.shown = player.index;
       const frame = frames[player.index];
       const url = URL.createObjectURL(new Blob([player.stream.bytes.subarray(frame.offset, frame.offset + frame.length)], { type: 'image/jpeg' }));
-      const image = this.shadowRoot.querySelector('.player img');
       const previous = player.url;
       player.url = url;
-      if (image) image.src = url;
+      this.showOnPreview(url);
       if (previous) URL.revokeObjectURL(previous);
-      const range = this.shadowRoot.querySelector('.player input[type=range]');
+      const range = this.shadowRoot.querySelector('.clip-bar input[type=range]');
       if (range) range.value = player.index;
       this.updateTime();
+    }
+    // The clip after `name` on its day that can be played, if any.
+    nextClip(name) {
+      const start = clipStart(name);
+      if (!start) return null;
+      const day = this.days().find(entry => entry.key === dayKey(start));
+      return day?.names.slice(day.names.indexOf(name) + 1).find(next => !this.stillRecording(next)) || null;
     }
     schedule() {
       const player = this.player;
@@ -592,38 +746,193 @@ function defineElements() {
       clearTimeout(player.timer);
       player.timer = setTimeout(() => {
         if (this.player !== player) return;
-        if (player.index + 1 < player.stream.frames.length) { this.showFrame(player.index + 1); this.schedule(); }
-        else if (this.loading()) { player.waiting = true; this.updateTime(); }  // Resumes in framesArrived().
-        else { player.playing = false; this.updatePlayButton(); }
+        if (player.index + 1 < player.stream.frames.length) { this.showFrame(player.index + 1); this.schedule(); return; }
+        if (this.loading()) { player.waiting = true; this.updateTime(); return; }  // Resumes in framesArrived().
+        // Like a timeline: continue with the day's next clip.
+        const next = this.nextClip(player.name);
+        if (next) { this.playAt(next, 0, false); return; }
+        player.playing = false; this.updatePlayButton();
       }, player.stream.frameMicros / 1000);
     }
-    updatePlayButton() { const button = this.shadowRoot.querySelector('.player .play'); if (button && this.player) button.textContent = this.player.playing ? 'Pause' : 'Play'; }
+    updatePlayButton() { const button = this.shadowRoot.querySelector('.clip-bar .play'); if (button) button.textContent = this.player?.playing ? 'Pause' : 'Play'; }
+    clipTitle(name) { const start = clipStart(name); return start ? start.toLocaleTimeString() : `${name} (clock not set)`; }
+    clipDetails(name) {
+      const file = this.details.get(name);
+      if (this.stillRecording(name)) return 'Recording now';
+      if (!file) return 'Loading details…';
+      return [file.duration ? formatDuration(file.duration) : file.complete === false ? 'Incomplete clip' : '', file.width ? `${file.width} × ${file.height}` : '', formatBytes(file.size)].filter(Boolean).join(' · ');
+    }
+    // The open day's timeline: one bar per clip, placed by start time and
+    // length, over the hours the day's clips span. Zoom widens it inside a
+    // scrolling box, down to about a minute across, so back-to-back clips
+    // separate; a click plays the clip at the clicked time, or the nearest.
+    timeline(day) {
+      const box = document.createElement('div'); box.className = 'timeline';
+      const clips = day.names.map(name => {
+        const file = this.details.get(name);
+        const seconds = this.live?.name === name ? this.live.seconds : file?.duration || 0;
+        return { name, start: clipStart(name).getTime(), seconds };
+      });
+      const from = Math.floor(Math.min(...clips.map(clip => clip.start)) / HOUR) * HOUR;
+      let to = Math.ceil(Math.max(...clips.map(clip => clip.start + clip.seconds * 1000 + 1)) / HOUR) * HOUR;
+      if (to - from < HOUR) to = from + HOUR;
+      const maxZoom = 2 ** Math.max(0, Math.floor(Math.log2((to - from) / 60000)));
+      this.zoom = Math.min(Math.max(1, this.zoom), maxZoom);
+      this.view = { from, to };
+      const at = time => `${(time - from) / (to - from) * 100}%`;
+      const tools = document.createElement('div'); tools.className = 'timeline-tools';
+      const span = document.createElement('span'); span.className = 'muted';
+      const clock = time => new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      span.textContent = `${clock(from)} – ${clock(to)}${this.zoom > 1 ? ` · ${this.zoom}×` : ''}`;
+      const zoomButton = (text, label, factor, disabled) => {
+        const button = document.createElement('button'); button.type = 'button'; button.className = 'secondary';
+        button.textContent = text; button.setAttribute('aria-label', label); button.disabled = disabled; button.dataset.focus = `zoom:${label}`;
+        button.onclick = () => { this.center = this.visibleCenter(); this.zoom *= factor; this.render(); };
+        return button;
+      };
+      tools.append(span, zoomButton('−', 'Zoom out', 1 / 2, this.zoom <= 1), zoomButton('+', 'Zoom in', 2, this.zoom >= maxZoom));
+      const scroller = document.createElement('div'); scroller.className = 'scroller';
+      const canvas = document.createElement('div'); canvas.className = 'canvas'; canvas.style.width = `${this.zoom * 100}%`;
+      const track = document.createElement('div'); track.className = 'track';
+      track.setAttribute('role', 'group'); track.setAttribute('aria-label', `Timeline of ${dayLabel(day.key)}: select a clip to play it`);
+      // Labels about every quarter of the visible width.
+      const visibleMinutes = (to - from) / 60000 / this.zoom;
+      const step = [1, 2, 5, 10, 15, 30, 60, 120, 180, 240, 360, 720].find(minutes => visibleMinutes / minutes <= 4) || 1440;
+      const ticks = document.createElement('div'); ticks.className = 'ticks'; ticks.setAttribute('aria-hidden', 'true');
+      for (let time = from; time <= to; time += step * 60000) {
+        const line = document.createElement('i'); line.style.left = at(time); track.append(line);
+        const label = document.createElement('span'); label.style.left = at(time); label.textContent = clock(time);
+        ticks.append(label);
+      }
+      for (const clip of clips) {
+        const segment = document.createElement('button'); segment.type = 'button';
+        segment.className = `segment${clip.name === this.selected ? ' selected' : ''}${this.stillRecording(clip.name) ? ' live' : ''}`;
+        segment.style.left = at(clip.start);
+        segment.style.width = `max(6px, ${clip.seconds * 1000 / (to - from) * 100}%)`;
+        segment.dataset.name = clip.name; segment.dataset.focus = `segment:${clip.name}`;
+        segment.setAttribute('aria-label', `Play ${this.clipTitle(clip.name)} · ${this.clipDetails(clip.name)}`);
+        track.append(segment);
+      }
+      const head = document.createElement('div'); head.className = 'playhead'; head.hidden = true; track.append(head);
+      track.onclick = event => {
+        const segment = event.target.closest('.segment');
+        if (segment && event.detail === 0) { this.playAt(segment.dataset.name, 0); return; }  // Keyboard: from the start.
+        const rect = track.getBoundingClientRect();
+        const time = from + (event.clientX - rect.left) / rect.width * (to - from);
+        // Bars have a minimum width, so pick by time: the clip there, else the nearest.
+        const distance = clip => Math.max(clip.start - time, time - clip.start - clip.seconds * 1000, 0);
+        const clip = clips.reduce((best, entry) => !best || distance(entry) < distance(best) ? entry : best, null);
+        if (!clip) return;
+        const offset = time - clip.start;
+        this.playAt(clip.name, offset > 0 && offset < clip.seconds * 1000 ? offset / 1000 : 0);
+      };
+      canvas.append(track, ticks);
+      scroller.append(canvas);
+      box.append(tools, scroller);
+      return box;
+    }
+    // The time at the middle of the visible part of the timeline.
+    visibleCenter() {
+      const scroller = this.shadowRoot.querySelector('.timeline .scroller'), view = this.view;
+      if (!scroller || !view || !scroller.scrollWidth) return null;
+      return view.from + (scroller.scrollLeft + scroller.clientWidth / 2) / scroller.scrollWidth * (view.to - view.from);
+    }
+    scrollTimelineTo(time) {
+      const scroller = this.shadowRoot.querySelector('.timeline .scroller'), view = this.view;
+      if (!scroller || !view || time === null) return;
+      scroller.scrollLeft = (time - view.from) / (view.to - view.from) * scroller.scrollWidth - scroller.clientWidth / 2;
+    }
+    // The one set of controls, for the selected clip; it plays on the camera preview.
+    clipBar(name) {
+      const bar = document.createElement('div'); bar.className = 'clip-bar';
+      const start = clipStart(name);
+      const title = start ? `${dayLabel(dayKey(start))} · ${start.toLocaleTimeString()}` : this.clipTitle(name);
+      bar.innerHTML = `<div class="clip-title"><strong></strong><span class="muted"></span></div><input type="range" min="0" value="0" aria-label="Clip position" hidden><span class="time"></span><div class="actions"><button type="button" class="play" data-focus="bar:play">Play</button><button type="button" class="secondary save-clip" data-focus="bar:save">Download</button><button type="button" class="danger delete" data-focus="bar:delete">Delete</button><button type="button" class="secondary close" data-focus="bar:close">Close</button></div>`;
+      bar.querySelector('strong').textContent = title;
+      bar.querySelector('.clip-title .muted').textContent = this.clipDetails(name);
+      const player = this.player?.name === name ? this.player : null;
+      const transfer = this.transfer, otherTransfer = Boolean(transfer && transfer.name !== name), recording = this.stillRecording(name);
+      const play = bar.querySelector('.play'), save = bar.querySelector('.save-clip'), remove = bar.querySelector('.delete'), close = bar.querySelector('.close');
+      for (const control of [play, save, remove, close]) control.setAttribute('aria-description', title);
+      play.disabled = recording || Boolean(otherTransfer && (transfer.purpose === 'save' || transfer.saveWhenDone));
+      save.disabled = recording || otherTransfer || Boolean(transfer && (transfer.purpose === 'save' || transfer.saveWhenDone));
+      remove.disabled = recording || Boolean(transfer);
+      play.onclick = () => {
+        if (!player) { this.playAt(name, 0); return; }
+        player.playing = !player.playing;
+        player.waiting = false;
+        if (player.playing && !this.loading() && player.index + 1 >= player.stream.frames.length) this.showFrame(0);
+        this.updatePlayButton();
+        if (player.playing) this.schedule(); else clearTimeout(player.timer);
+      };
+      save.onclick = () => this.fetch(name, 'save');
+      remove.onclick = () => {
+        if (!confirm(`Delete the clip from ${title}?`)) return;
+        if (this.cache?.name === name) this.cache = null;
+        this.closeClip();
+        command(this, { op: 'recording_delete', name });
+        this.render();
+      };
+      close.onclick = () => {
+        const focus = `row:${name}`;
+        this.closeClip(); this.render();
+        this.shadowRoot.querySelector(`[data-focus="${CSS.escape(focus)}"]`)?.focus();
+      };
+      if (player) {
+        const range = bar.querySelector('input[type=range]');
+        range.hidden = false;
+        range.max = Math.max(0, (player.stream.totalFrames || player.stream.frames.length) - 1);
+        range.oninput = () => { player.playing = false; player.waiting = false; clearTimeout(player.timer); this.updatePlayButton(); this.showFrame(Number(range.value)); };
+      }
+      return bar;
+    }
     render() {
       const list = this.list;
       if (!list) return;
+      const focused = this.shadowRoot.activeElement?.dataset?.focus;
+      const center = this.center ?? this.visibleCenter();
+      this.center = null;
+      this.view = null;
       this.shadowRoot.innerHTML = `<style>${STYLE}
-        ul{list-style:none;margin:0;padding:0;display:grid;gap:10px}
-        li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:center;border:1px solid #2a352c;border-radius:8px;padding:12px 14px;background:#121a15}
-        li strong{display:block;font-weight:600;overflow-wrap:anywhere}li .actions{gap:8px}li .actions button{min-width:88px}
+        nav.days{display:flex;gap:8px;overflow-x:auto;margin:0 0 14px;padding:2px 2px 6px;scrollbar-width:thin}
+        nav.days button{flex:none;background:transparent;color:#d8e8cb;font-weight:500;white-space:nowrap;padding:10px 14px}
+        nav.days button[aria-selected=true]{background:#00d4cb;border-color:#00d4cb;color:#07302c;font-weight:600}
+        nav.days small{margin-left:6px;font-size:12px;opacity:.75}
+        .timeline{margin:0 0 14px}.timeline-tools{display:flex;align-items:center;gap:8px;margin:0 0 8px}.timeline-tools span{flex:1;min-width:0}
+        .timeline-tools button{width:44px;padding:0;font-size:20px;line-height:1}
+        .scroller{overflow-x:auto;overflow-y:hidden;border:1px solid #2a352c;border-radius:8px;background:#0a110d;scrollbar-width:thin}
+        .canvas{min-width:100%;padding:0 0 4px}
+        .track{position:relative;height:60px;cursor:pointer;touch-action:pan-x;overflow:hidden}
+        .track i{position:absolute;top:0;bottom:0;width:1px;background:#223026}
+        .segment{position:absolute;top:12px;bottom:12px;min-height:0;min-width:0;padding:0;border:none;border-radius:3px;background:#3f9d93}
+        .segment:hover{background:#5cc4b9}.segment.selected{background:#00d4cb;box-shadow:0 0 0 2px #e4eadd}.segment.live{background:#c4473a}
+        .playhead{position:absolute;top:0;bottom:0;width:2px;margin-left:-1px;background:#ffd58a;pointer-events:none}
+        .ticks{position:relative;height:20px;font-size:12px;color:#9fb293}
+        .ticks span{position:absolute;transform:translateX(-50%);white-space:nowrap}.ticks span:first-child{transform:none}.ticks span:last-child{transform:translateX(-100%)}
+        ul{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+        li{border:1px solid #2a352c;border-radius:8px;background:#121a15;overflow:hidden}li.selected{border-color:#00d4cb}li.muted{padding:12px 14px}
+        button.clip{display:grid;gap:2px;width:100%;text-align:left;background:transparent;color:inherit;font-weight:400;border:none;border-radius:0;padding:10px 14px}
+        button.clip:hover{background:#17221b}li.selected button.clip{background:#10302c}button.clip strong{font-weight:600;overflow-wrap:anywhere}
         .badge{display:inline-block;margin-left:8px;font-size:12px;border-radius:999px;padding:2px 8px;border:1px solid #8c2f2f;color:#ffb1a6}
         .transfer{display:grid;gap:8px;margin:0 0 16px}progress{width:100%;height:12px;accent-color:#00d4cb}
-        .player{display:grid;gap:12px;margin:0 0 18px;padding:14px;border:1px solid #2a352c;border-radius:8px;background:#0a110d}
-        .player img{display:block;width:100%;max-height:60vh;object-fit:contain;background:#000;border-radius:4px}
-        .player input[type=range]{padding:0;accent-color:#00d4cb;border:none;background:transparent}.player .actions{align-items:center}.time{font-variant-numeric:tabular-nums;color:#b7c9ab}
-        .pages{display:flex;flex-wrap:wrap;gap:12px;margin-top:16px;align-items:center}
+        .clip-bar{display:grid;gap:10px;margin:0 0 14px;padding:12px 14px;border:1px solid #00d4cb;border-radius:8px;background:#0a110d;container-type:inline-size}.clip-bar .transfer{margin:0}
+        .clip-title{display:grid;gap:2px}.clip-title strong{font-weight:600}
+        .clip-bar input[type=range]{padding:0;accent-color:#00d4cb;border:none;background:transparent}
+        .clip-bar>.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.clip-bar>.actions button{min-width:0}
+        @container (min-width:440px){.clip-bar>.actions{grid-template-columns:repeat(4,minmax(0,1fr))}}
+        .time{font-variant-numeric:tabular-nums;color:#b7c9ab}.time:empty{display:none}
         dialog{background:#17201a;color:#e4eadd;border:1px solid #8c4a3d;border-radius:10px;padding:22px;width:min(440px,calc(100vw - 32px))}dialog::backdrop{background:#000b}
         dialog h3{color:#ffb1a6;font-size:18px}dialog p{line-height:1.6;color:#d0dcc6;margin:0 0 18px}button.erase{background:#c4473a;border-color:#c4473a;color:#fff}
-        @media(max-width:600px){li{grid-template-columns:1fr}li .actions button{flex:1;min-width:0}header .actions{width:100%}}
+        @media(max-width:600px){header .actions{width:100%}}
         .manual-status:empty{display:none}
       </style><section><header><div><h2>Recordings</h2><p class="muted card"></p></div><div class="actions"><button type="button" class="record" hidden></button><button type="button" class="secondary refresh">Refresh</button><button type="button" class="danger format">Format SD card</button></div></header>
       <p class="muted manual-status" aria-live="polite"></p>
       <dialog aria-labelledby="format-title" aria-describedby="format-text"><form method="dialog"><h3 id="format-title">Format the SD card?</h3><p id="format-text">This erases everything on the card, including all recordings and any other files, and creates a new FAT volume. It cannot be undone. Recording pauses until it finishes.</p><div class="actions"><button value="cancel" class="secondary keep">Cancel</button><button value="format" class="erase">Erase and format</button></div></form></dialog>
       <div class="transfer" hidden><progress value="0" max="1"></progress><div class="actions"><span class="transfer-text muted"></span><button type="button" class="secondary cancel">Cancel</button></div></div>
-      <div class="player" hidden><img alt="Recorded clip"><input type="range" min="0" value="0" aria-label="Clip position"><div class="actions"><button type="button" class="play">Pause</button><button type="button" class="secondary save-clip">Download</button><button type="button" class="secondary close">Close</button><span class="time"></span></div></div>
-      <ul></ul><div class="pages"></div><p role="status"></p></section>`;
+      <nav class="days" role="tablist" aria-label="Recording dates"></nav><div class="day" role="tabpanel"></div><p role="status"></p></section>`;
       const root = this.shadowRoot;
       root.querySelector('.card').textContent = cardText(list.sd);
-      root.querySelector('.refresh').onclick = () => this.request(list.offset || 0);
+      root.querySelector('.refresh').onclick = () => this.request();
       root.querySelector('.format').onclick = () => this.confirmFormat();
       root.querySelector('.record').onclick = () => {
         this.manualPending = true;
@@ -635,67 +944,57 @@ function defineElements() {
       if (this.transfer) {
         root.querySelector('.transfer').hidden = false;
         root.querySelector('.cancel').onclick = () => this.cancel();
-        this.progress();
       }
-      if (this.player) {
-        const player = this.player, box = root.querySelector('.player');
-        box.hidden = false;
-        const range = box.querySelector('input[type=range]');
-        range.max = Math.max(0, (player.stream.totalFrames || player.stream.frames.length) - 1);
-        range.oninput = () => { player.playing = false; player.waiting = false; clearTimeout(player.timer); this.updatePlayButton(); this.showFrame(Number(range.value)); };
-        box.querySelector('.play').onclick = () => {
-          player.playing = !player.playing;
-          player.waiting = false;
-          if (player.playing && !this.loading() && player.index + 1 >= player.stream.frames.length) this.showFrame(0);
-          this.updatePlayButton();
-          if (player.playing) this.schedule(); else clearTimeout(player.timer);
-        };
-        box.querySelector('.save-clip').onclick = () => this.fetch(player.name, 'save');
-        box.querySelector('.close').onclick = () => {
-          if (this.loading()) this.cancel();  // Stop loading a clip nobody is watching.
-          this.stopPlayer(); this.render();
-        };
-        this.updatePlayButton();
-        if (player.shown >= 0) this.showFrame(player.index); else this.updateTime();
+      const days = this.days(), panel = root.querySelector('.day'), tabs = root.querySelector('nav.days');
+      if (!days.some(day => day.key === this.day)) this.day = days[0]?.key ?? null;
+      tabs.hidden = !days.length;
+      for (const day of days) {
+        const tab = document.createElement('button'); tab.type = 'button'; tab.setAttribute('role', 'tab');
+        tab.setAttribute('aria-selected', String(day.key === this.day)); tab.dataset.focus = `day:${day.key}`;
+        tab.textContent = dayLabel(day.key);
+        const count = document.createElement('small'); count.textContent = String(day.names.length); count.setAttribute('aria-label', `${day.names.length} clips`);
+        tab.append(count);
+        tab.onclick = () => { if (this.day !== day.key) { this.day = day.key; this.zoom = 1; this.center = null; this.render(); } };
+        tabs.append(tab);
       }
-      const items = root.querySelector('ul');
-      for (const file of list.files) {
+      const day = days.find(entry => entry.key === this.day);
+      if (day) {
+        panel.setAttribute('aria-label', dayLabel(day.key));
+        this.requestDetails(day.names);
+        if (day.key) panel.append(this.timeline(day));
+      }
+      if (this.selected) panel.append(this.clipBar(this.selected));
+      const items = document.createElement('ul');
+      for (const name of day?.names.slice().reverse() || []) {
         const item = document.createElement('li');
-        const info = document.createElement('div');
-        const title = document.createElement('strong');
-        const start = clipStart(file.name);
-        title.textContent = start ? start.toLocaleString() : `${file.name} (clock not set)`;
-        if (file.recording) { const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = 'Recording'; title.append(badge); }
-        const details = document.createElement('span'); details.className = 'muted';
-        details.textContent = [file.duration ? formatDuration(file.duration) : file.complete === false ? 'Incomplete clip' : '', file.width ? `${file.width} × ${file.height}` : '', formatBytes(file.size)].filter(Boolean).join(' · ');
-        info.append(title, details);
-        const actions = document.createElement('div'); actions.className = 'actions';
-        const button = (text, kind, handler) => { const control = document.createElement('button'); control.type = 'button'; control.textContent = text; if (kind) control.className = kind; control.disabled = Boolean(file.recording || this.transfer); control.onclick = handler; control.setAttribute('aria-label', `${text} ${title.textContent}`); actions.append(control); };
-        button('Play', '', () => this.fetch(file.name, 'play'));
-        button('Download', 'secondary', () => this.fetch(file.name, 'save'));
-        button('Delete', 'danger', () => {
-          if (!confirm(`Delete the clip from ${title.textContent}?`)) return;
-          if (this.cache?.name === file.name) this.cache = null;
-          if (this.player?.name === file.name) this.stopPlayer();
-          command(this, { op: 'recording_delete', name: file.name });
-        });
-        item.append(info, actions);
+        const row = document.createElement('button'); row.type = 'button'; row.className = 'clip'; row.dataset.focus = `row:${name}`;
+        const title = document.createElement('strong'); title.textContent = this.clipTitle(name);
+        if (this.stillRecording(name)) { const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = 'Recording'; title.append(badge); }
+        const details = document.createElement('span'); details.className = 'muted'; details.textContent = this.clipDetails(name);
+        row.append(title, details);
+        const selected = name === this.selected;
+        row.setAttribute('aria-pressed', String(selected));
+        row.onclick = () => this.select(selected ? null : name);
+        if (selected) item.className = 'selected';
+        item.append(row);
         items.append(item);
       }
-      if (!list.files.length) {
+      if (!day) {
         const empty = document.createElement('li'); empty.className = 'muted';
-        empty.textContent = list.sd?.state === 'mounted' ? 'No recordings yet.' : cardText(list.sd);
+        empty.textContent = this.names === null && list.sd?.state === 'mounted' ? 'Loading recordings…' : list.sd?.state === 'mounted' ? 'No recordings yet.' : cardText(list.sd);
         items.append(empty);
       }
-      const pages = root.querySelector('.pages');
-      const offset = list.offset || 0, page = list.page || 25;
-      if (list.total > page) {
-        const label = document.createElement('span'); label.className = 'muted';
-        label.textContent = `${offset + 1}–${Math.min(offset + page, list.total)} of ${list.total}`;
-        const newer = document.createElement('button'); newer.type = 'button'; newer.className = 'secondary'; newer.textContent = 'Newer'; newer.disabled = offset === 0; newer.onclick = () => this.request(Math.max(0, offset - page));
-        const older = document.createElement('button'); older.type = 'button'; older.className = 'secondary'; older.textContent = 'Older'; older.disabled = offset + page >= list.total; older.onclick = () => this.request(offset + page);
-        pages.append(newer, older, label);
-      }
+      panel.append(items);
+      // The selected clip's own transfer shows in its bar.
+      if (this.transfer?.name === this.selected) root.querySelector('.clip-bar')?.prepend(root.querySelector('.transfer'));
+      if (this.transfer) this.progress();
+      this.updatePlayButton();
+      const range = root.querySelector('.clip-bar input[type=range]');
+      if (range && this.player) range.value = this.player.index;
+      this.updateTime();
+      if (this.view) this.scrollTimelineTo(center ?? (this.selected ? clipStart(this.selected)?.getTime() ?? null : null));
+      this.updateTime();
+      if (focused) root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
     }
   }
 
@@ -704,7 +1003,7 @@ function defineElements() {
   class MotionOverlay extends HTMLElement {
     constructor() {
       super();
-      this.attachShadow({ mode: 'open' }).innerHTML = `<style>:host{display:block;pointer-events:none}canvas{width:100%;height:100%;display:block}
+      this.attachShadow({ mode: 'open' }).innerHTML = `<style>:host{display:block;pointer-events:none}:host([hidden]){display:none}canvas{width:100%;height:100%;display:block}
         span{position:absolute;top:8px;left:8px;font:600 12px system-ui,sans-serif;letter-spacing:.5px;padding:4px 8px;border-radius:4px;background:#000a;color:#ffd58a}span[hidden]{display:none}
         span.rec,span.nosd{left:auto;right:8px;color:#ffb1a6}span.nosd{max-width:calc(100% - 96px);text-align:right}</style><canvas></canvas><span class="motion" hidden>MOTION</span><span class="rec" hidden>● REC</span><span class="nosd" role="status" hidden></span>`;
     }

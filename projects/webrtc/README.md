@@ -307,9 +307,17 @@ slower than about 6 px/s is then ignored. Motion is reported when
   writes slower, frames are skipped until its PSRAM write queue drains. A resolution change starts
   a new clip. With **Replace oldest clips when full**, the oldest clips are deleted
   to keep 2% of the card (at least 64 MB) free; otherwise recording pauses.
-- **Recordings** lists clips newest first with local start time, length, resolution,
-  and size. Play, Download (`.avi`), and Delete work over the same encrypted channel;
-  the live preview pauses while a clip downloads. Clips are Motion-JPEG AVI files that
+- **Recordings** has a tab per local date, newest first. Each date shows a timeline
+  of its clips over the hours they span; − and + zoom it down to about a minute
+  across, and it scrolls sideways when zoomed. Clicking the timeline plays the clip
+  at that moment (or the nearest clip) from that point, on the camera preview in
+  place of the live picture, and playback continues with the date's next clip. Below
+  the timeline the date's clips are listed with start time, length, resolution and
+  size; the selected clip gets one set of Play, Download (`.avi`), Delete and Close
+  controls. Everything travels over the same encrypted channel, and live capture
+  pauses while a clip downloads. `recording_index` sends every clip name (200 per
+  message) for the tabs and timelines, and `recording_info` sends up to 25 named
+  clips' details for the open date. Clips are Motion-JPEG AVI files that
   play in VLC and most desktop players. The browser player also plays clips cut short
   by a power loss; data is synced to the card every 3 seconds.
 

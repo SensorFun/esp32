@@ -50,6 +50,9 @@
     else if (detail.op === 'motion_apply') { state.values = { ...state.values, ...detail.settings }; deliver({ type: 'motion', fields, values: state.values, defaults, saved: true }); }
     else if (detail.op === 'motion_reset') { state.values = { ...defaults }; deliver({ type: 'motion', fields, values: state.values, defaults, saved: true }); }
     else if (detail.op === 'recordings') deliver(list());
+    // Newest first, like the firmware; details only for the names asked for.
+    else if (detail.op === 'recording_index') deliver({ type: 'recording_index', names: state.files.map(file => file.name).slice(detail.offset, detail.offset + 200), total: state.files.length, offset: detail.offset, page: 200 });
+    else if (detail.op === 'recording_info') deliver({ type: 'recording_info', files: state.files.filter(file => detail.names.includes(file.name)) });
     else if (detail.op === 'sd_format') {
       deliver(list());
       const base = { type: 'motion_status', enabled: true, method: 'optical_flow', motion: false, area: 0, speed: 0, fps: 5, recording: false, clock: true };
@@ -80,7 +83,9 @@
       state.clip = avi(frames, 250000);
       state.files = [
         { name: '20261115/142301.AVI', size: 18500000, frames: 300, duration: 30, width: 1280, height: 720, complete: true },
+        { name: '20261115/101503.AVI', size: state.clip.length, frames: frames.length, duration: 2.5, width: 320, height: 240, complete: true },
         { name: '20261115/101500.AVI', size: state.clip.length, frames: frames.length, duration: 2.5, width: 320, height: 240, complete: true },
+        { name: '20261114/203000.AVI', size: state.clip.length, frames: frames.length, duration: 2.5, width: 320, height: 240, complete: true },
       ];
       document.addEventListener('camera-command', event => answer(event.detail), true);
       for (const view of views()) view.reset?.();

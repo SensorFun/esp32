@@ -73,6 +73,13 @@ for(const id of ['settings-module','motion-module','logs-module'])retryModule($(
 async function api(method,body){const response=await fetch('/api/session',{method,headers:{'Content-Type':'application/sdp'},body,cache:'no-store'});if(!response.ok)throw Error(await response.text());return response;}
 function command(value){if(channel?.readyState==='open')channel.send(JSON.stringify(value));}
 document.addEventListener('camera-command',event=>command(event.detail));
+// A recorded clip plays on the preview, in place of the live picture.
+let clip=false;
+document.addEventListener('recording-frame',event=>{
+ const url=event.detail.url;clip=Boolean(url);
+ if(url){$('preview').src=url;}else{clearPreview();}
+ $('preview').hidden=imagesDisabled&&!clip;$('blank').hidden=!imagesDisabled||clip;$('overlay').hidden=clip;
+});
 function clearPreview(){
  frame=null;
  $('preview').removeAttribute('src');
@@ -84,8 +91,8 @@ function settings(data){
  if(data.type!=='settings')return;
  const disabled=data.stream_images===0;
  if(disabled!==imagesDisabled){
-  imagesDisabled=disabled;$('stream-off').hidden=!disabled;$('preview').hidden=disabled;$('blank').hidden=!disabled;
-  if(disabled)clearPreview();
+  imagesDisabled=disabled;$('stream-off').hidden=!disabled;$('preview').hidden=disabled&&!clip;$('blank').hidden=!disabled||clip;
+  if(disabled&&!clip)clearPreview();
  }
  // The placeholder (and the motion cells over it) take the selected resolution's size, streamed or not.
  const size=data.resolutions?.find(item=>item.value===data.resolution);
@@ -117,7 +124,7 @@ function message(event){
  if(offset===0){frame=new Uint8Array(total);frameId=id;received=0;}
  if(!frame||id!==frameId||offset!==received||total!==frame.length){frame=null;return;}
  frame.set(bytes,offset);received+=bytes.length;
- if(received===total){const url=URL.createObjectURL(new Blob([frame],{type:'image/jpeg'}));const old=objectURL;objectURL=url;$('preview').src=url;if(old)URL.revokeObjectURL(old);frame=null;}
+ if(received===total){const url=URL.createObjectURL(new Blob([frame],{type:'image/jpeg'}));const old=objectURL;objectURL=url;if(!clip)$('preview').src=url;if(old)URL.revokeObjectURL(old);frame=null;}
 }
 async function stop(notify=true){++run;$('login').dataset.state='idle';authed=false;expected=null;password='';clearInterval(ping);resetFps();channel?.close();pc?.close();channel=null;pc=null;clearPreview();imagesDisabled=false;$('preview').hidden=false;$('blank').hidden=true;$('stream-off').hidden=true;$('settings-panel').hidden=true;$('settings-panel').dirty=false;$('settings-panel').pending=false;for(const view of motionViews())view.reset();$('connect').disabled=true;$('disconnect').disabled=true;if(notify){try{await api('DELETE');}catch{}}$('connect').disabled=false;status('Disconnected');}
 $('disconnect').onclick=()=>stop();

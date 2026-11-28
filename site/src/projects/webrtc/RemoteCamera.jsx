@@ -38,6 +38,9 @@ export function RemoteCamera({ onSessionState }) {
   const [settings, setSettings] = useState(null);
   const [transport, setTransport] = useState('—');
   const [fps, setFps] = useState(0);
+  // A recorded clip playing on the preview, in place of the live picture.
+  const [clip, setClip] = useState(false);
+  const clipPlaying = useRef(false);
   const image = useRef(null);
   const connection = useRef(null);
   // Only a non-extractable key derived from the password is kept, so Connect
@@ -57,8 +60,16 @@ export function RemoteCamera({ onSessionState }) {
     // Camera, motion, and recording panels all request commands with this event.
     const element = root.current;
     const send = event => command(event.detail);
+    const showClip = event => {
+      const url = event.detail.url;
+      clipPlaying.current = Boolean(url);
+      setClip(Boolean(url));
+      // The live picture resumes with the camera's next frame.
+      if (url) image.current.src = url; else image.current?.removeAttribute('src');
+    };
     element.addEventListener('camera-command', send);
-    return () => element.removeEventListener('camera-command', send);
+    element.addEventListener('recording-frame', showClip);
+    return () => { element.removeEventListener('camera-command', send); element.removeEventListener('recording-frame', showClip); };
   }, []);
   useEffect(() => { onSessionState(state); }, [state, onSessionState]);
   const generation = useRef(0);
@@ -136,7 +147,7 @@ export function RemoteCamera({ onSessionState }) {
             const disabled = message.stream_images === 0;
             if (disabled && !session.imagesDisabled) {
               session.frame = null;
-              image.current?.removeAttribute('src');
+              if (!clipPlaying.current) image.current?.removeAttribute('src');
               if (session.url) URL.revokeObjectURL(session.url);
               session.url = null;
             }
@@ -169,7 +180,7 @@ export function RemoteCamera({ onSessionState }) {
       if (session.received === total) {
         const previous = session.url;
         session.url = URL.createObjectURL(new Blob([session.frame], { type: 'image/jpeg' }));
-        if (image.current) image.current.src = session.url;
+        if (image.current && !clipPlaying.current) image.current.src = session.url;
         if (previous) URL.revokeObjectURL(previous);
         session.frame = null;
       }
@@ -257,6 +268,7 @@ export function RemoteCamera({ onSessionState }) {
   // While image streaming is off, the placeholder (and the motion cells over it)
   // takes the selected resolution's size, so it matches the stream it replaces.
   const blankSize = settings?.resolutions?.find(size => size.value === settings.resolution) || { width: 640, height: 480 };
+  const blank = settings?.stream_images === 0 && !clip;
   return <section className="remote-camera" data-state={state} ref={root}>
     {/* One compact bar: the credentials while disconnected, a slim "Connected" line afterwards. */}
     <div className="rtc-panel remote-connection" data-state={state}><h2 className="sr-only">Remote camera</h2>
@@ -275,7 +287,7 @@ export function RemoteCamera({ onSessionState }) {
       <p role="status" className="remote-status" data-testid="remote-status">{status}</p>
     </div>
     <div className="camera-workspace">
-    <div className="monitor"><div className="monitor-top"><span>CAMERA PREVIEW</span><span data-testid="remote-fps" title="Frames the camera grabs per second for live video, motion detection or recording · 1-second average">{fps.toFixed(1)} FPS</span><span>{transport}</span></div><div className="remote-preview"><div className={settings?.stream_images === 0 ? 'preview-frame blank' : 'preview-frame'}><img ref={image} alt="Remote camera stream" data-testid="remote-image" hidden={settings?.stream_images === 0} />{settings?.stream_images === 0 && <canvas className="blank-frame" width={blankSize.width} height={blankSize.height} data-testid="remote-blank" aria-label="Camera image streaming is off; motion is still shown" />}<sensorfan-motion-overlay ref={overlay} /></div>{state !== 'connected' && <span>Awaiting encrypted camera stream</span>}{settings?.stream_images === 0 && <span role="status">Camera image streaming is off.</span>}</div></div>
+    <div className="monitor"><div className="monitor-top"><span>{clip ? 'RECORDED CLIP' : 'CAMERA PREVIEW'}</span><span data-testid="remote-fps" title="Frames the camera grabs per second for live video, motion detection or recording · 1-second average">{fps.toFixed(1)} FPS</span><span>{transport}</span></div><div className="remote-preview"><div className={blank ? 'preview-frame blank' : 'preview-frame'}><img ref={image} alt={clip ? 'Recorded clip' : 'Remote camera stream'} data-testid="remote-image" hidden={blank} />{blank && <canvas className="blank-frame" width={blankSize.width} height={blankSize.height} data-testid="remote-blank" aria-label="Camera image streaming is off; motion is still shown" />}<sensorfan-motion-overlay ref={overlay} hidden={clip || undefined} /></div>{state !== 'connected' && <span>Awaiting encrypted camera stream</span>}{blank && <span role="status">Camera image streaming is off.</span>}</div></div>
     <div className="camera-settings"><sensorfan-camera-tabs>
       <div data-label="Camera settings">{settings ? <sensorfan-camera-settings className="remote-settings" ref={settingsPanel} /> : <p className="muted">Connect a camera to adjust its settings.</p>}</div>
       <div data-label="Motion detection" hidden><sensorfan-motion-settings ref={motionPanel} group="detection" hidden data-testid="motion-settings" /></div>

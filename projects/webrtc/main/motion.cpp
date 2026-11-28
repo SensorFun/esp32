@@ -491,6 +491,11 @@ cJSON *motion_command(const cJSON *request) {
         const cJSON *offset = cJSON_GetObjectItemCaseSensitive(request, "offset");
         return recorder_list(cJSON_IsNumber(offset) && offset->valuedouble >= 0 && offset->valuedouble < 100000 ? offset->valueint : 0);
     }
+    if (!strcmp(op->valuestring, "recording_index")) {
+        const cJSON *offset = cJSON_GetObjectItemCaseSensitive(request, "offset");
+        return recorder_index(cJSON_IsNumber(offset) && offset->valuedouble >= 0 && offset->valuedouble < 100000 ? offset->valueint : 0);
+    }
+    if (!strcmp(op->valuestring, "recording_info")) return recorder_info(cJSON_GetObjectItemCaseSensitive(request, "names"));
     if (!strcmp(op->valuestring, "sd_format")) {
         const char *error = recorder_request_format();
         cJSON *reply = recorder_list(0);

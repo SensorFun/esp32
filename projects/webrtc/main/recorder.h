@@ -20,6 +20,8 @@ bool recorder_manual_frame_due();
 void recorder_manual_feed(const camera_fb_t *frame);
 // One page of clips, newest first.
 cJSON *recorder_list(int offset);
+cJSON *recorder_index(int offset);
+cJSON *recorder_info(const cJSON *names);
 // Returns an error message, or nullptr once deleted.
 const char *recorder_delete(const char *name);
 // Opens a finished clip for reading. Returns an error message or nullptr.

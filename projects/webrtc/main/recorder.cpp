@@ -27,6 +27,7 @@ namespace {
 constexpr char TAG[] = "recorder";
 constexpr char kFolder[] = "/sdcard/REC";
 constexpr int kPage = 25;
+constexpr int kIndexPage = 200;  // About 4 KB of names per message.
 constexpr int64_t kSecond = 1000000;
 #if CONFIG_IDF_TARGET_ESP32
 constexpr size_t kStaging = 8 * 1024;  // Internal RAM is scarce on the original ESP32.
@@ -92,7 +93,8 @@ bool is_clip(const char *name) {
 }
 // Names viewers may request: YYYYMMDD/HHMMSS[A-Z].AVI
 bool valid_name(const char *name) {
-    return name && strlen(name) <= 20 && name[8] == '/' && digits(name, 8) && is_clip(name + 9);
+    // The length check comes first: a viewer can send any string.
+    return name && strlen(name) > 9 && strlen(name) <= 20 && name[8] == '/' && digits(name, 8) && is_clip(name + 9);
 }
 
 std::vector<std::string> sorted_entries(const char *path, bool days) {
@@ -460,6 +462,29 @@ const char *recorder_request_format() {
     return nullptr;
 }
 
+// One clip's entry: its size, and its frames, duration and picture size once
+// finished. Opens the file; call with sd_lock held.
+static cJSON *clip_item(const std::string &name, const std::string &active) {
+    const std::string path = std::string(kFolder) + "/" + name;
+    cJSON *item = cJSON_CreateObject();
+    cJSON_AddStringToObject(item, "name", name.c_str());
+    struct stat info;
+    if (stat(path.c_str(), &info) == 0) cJSON_AddNumberToObject(item, "size", double(info.st_size));
+    if (name == active) cJSON_AddBoolToObject(item, "recording", true);
+    else if (int fd = open(path.c_str(), O_RDONLY); fd >= 0) {
+        motion::AviInfo avi;
+        if (motion::read_avi_info(fd, avi)) {
+            cJSON_AddNumberToObject(item, "frames", avi.frames);
+            cJSON_AddNumberToObject(item, "duration", avi.finalized ? double(uint64_t(avi.frames) * avi.micro_per_frame / 1000) / 1000 : 0);
+            cJSON_AddNumberToObject(item, "width", avi.width);
+            cJSON_AddNumberToObject(item, "height", avi.height);
+            cJSON_AddBoolToObject(item, "complete", avi.finalized);
+        }
+        close(fd);
+    }
+    return item;
+}
+
 cJSON *recorder_list(int offset) {
     cJSON *reply = cJSON_CreateObject();
     cJSON_AddStringToObject(reply, "type", "recordings");
@@ -482,25 +507,54 @@ cJSON *recorder_list(int offset) {
     cJSON_AddNumberToObject(reply, "total", double(clips.size()));
     cJSON_AddNumberToObject(reply, "offset", offset);
     cJSON_AddNumberToObject(reply, "page", kPage);
-    for (size_t i = size_t(offset); i < clips.size() && i < size_t(offset) + kPage; ++i) {
-        const std::string path = std::string(kFolder) + "/" + clips[i];
-        cJSON *item = cJSON_CreateObject();
-        cJSON_AddStringToObject(item, "name", clips[i].c_str());
+    for (size_t i = size_t(offset); i < clips.size() && i < size_t(offset) + kPage; ++i)
+        cJSON_AddItemToArray(files, clip_item(clips[i], active));
+    return reply;
+}
+
+// Every clip's name, newest first, kIndexPage at a time: the viewer's date
+// tabs and timelines need all start times, which the names carry, without
+// opening each file.
+cJSON *recorder_index(int offset) {
+    cJSON *reply = cJSON_CreateObject();
+    cJSON_AddStringToObject(reply, "type", "recording_index");
+    cJSON *names = cJSON_AddArrayToObject(reply, "names");
+    std::vector<std::string> clips;
+    if (!format_requested && sd_card::state() == sd_card::State::mounted) {
+        Guard sd(sd_lock);
+        if (sd_card::state() == sd_card::State::mounted) clips = all_clips();
+    }
+    std::reverse(clips.begin(), clips.end());
+    {
+        Guard guard(state_lock);
+        if (!active_clip.empty()) cJSON_AddStringToObject(reply, "active", active_clip.c_str());
+    }
+    cJSON_AddNumberToObject(reply, "total", double(clips.size()));
+    cJSON_AddNumberToObject(reply, "offset", offset);
+    cJSON_AddNumberToObject(reply, "page", kIndexPage);
+    for (size_t i = size_t(offset); i < clips.size() && i < size_t(offset) + kIndexPage; ++i)
+        cJSON_AddItemToArray(names, cJSON_CreateString(clips[i].c_str()));
+    return reply;
+}
+
+// Details of up to kPage named clips (those on the date a viewer opened).
+cJSON *recorder_info(const cJSON *names) {
+    cJSON *reply = cJSON_CreateObject();
+    cJSON_AddStringToObject(reply, "type", "recording_info");
+    cJSON *files = cJSON_AddArrayToObject(reply, "files");
+    if (format_requested || !cJSON_IsArray(names)) return reply;
+    Guard sd(sd_lock);
+    if (sd_card::state() != sd_card::State::mounted) return reply;
+    std::string active;
+    { Guard guard(state_lock); active = active_clip; }
+    int count = 0;
+    const cJSON *name = nullptr;
+    cJSON_ArrayForEach(name, names) {
+        if (count++ >= kPage) break;
+        if (!cJSON_IsString(name) || !valid_name(name->valuestring)) continue;
         struct stat info;
-        if (stat(path.c_str(), &info) == 0) cJSON_AddNumberToObject(item, "size", double(info.st_size));
-        if (clips[i] == active) cJSON_AddBoolToObject(item, "recording", true);
-        else if (int fd = open(path.c_str(), O_RDONLY); fd >= 0) {
-            motion::AviInfo avi;
-            if (motion::read_avi_info(fd, avi)) {
-                cJSON_AddNumberToObject(item, "frames", avi.frames);
-                cJSON_AddNumberToObject(item, "duration", avi.finalized ? double(uint64_t(avi.frames) * avi.micro_per_frame / 1000) / 1000 : 0);
-                cJSON_AddNumberToObject(item, "width", avi.width);
-                cJSON_AddNumberToObject(item, "height", avi.height);
-                cJSON_AddBoolToObject(item, "complete", avi.finalized);
-            }
-            close(fd);
-        }
-        cJSON_AddItemToArray(files, item);
+        if (stat((std::string(kFolder) + "/" + name->valuestring).c_str(), &info) != 0) continue;
+        cJSON_AddItemToArray(files, clip_item(name->valuestring, active));
     }
     return reply;
 }
