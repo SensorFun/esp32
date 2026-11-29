@@ -1,4 +1,4 @@
-# Motion detection and SD card recording: defaults and allowed values.
+# WebRTC motion detection and SD card recording defaults and allowed values.
 #
 # The webrtc firmware embeds this file when it is built (tools/build.py; flashing
 # does not build), and the Motion tab offers exactly these values:

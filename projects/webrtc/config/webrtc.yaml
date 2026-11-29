@@ -1,14 +1,16 @@
 # Flashable firmware for projects/webrtc. CI builds it for every listed board,
-# and the browser flasher offers it. See config/firmware/README.md.
+# and the browser flasher offers it. See projects/README.md.
 name: WebRTC camera
 description: Stream the board's camera to your browser, locally or through the signaling server.
 boards: all
 requires_frame_grabber: true
 # A build with any of these set is private: served by the local dev server only.
 private_settings: [CONFIG_CAMERA_SIGNALING_API_SECRET]
-# Setup page for the flasher's Provision popup; see config/firmware/README.md.
+# Setup page for the flasher's Provision popup.
 provisioning:
   page: projects/common/provisioning/index.html
 after_flash:
   text: Set up Wi-Fi and the camera password over USB with Provision, then open the camera in WebRTC.
   link: /projects/webrtc
+# Percentage of allocatable PSRAM reserved at camera startup for pre-roll.
+pre_roll_psram_percent: 20

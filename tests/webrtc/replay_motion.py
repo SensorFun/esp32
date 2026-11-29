@@ -82,7 +82,7 @@ def read_clip(path):
 def build_runner(output):
     # The shared decoder header supplies its own configuration on both targets.
     (output / "sdkconfig.h").write_text("#pragma once\n")
-    # Firmware defaults come from config/motion/motion.yaml, as in the build.
+    # Firmware defaults come from projects/webrtc/config/motion.yaml, as in the build.
     sys.path.insert(0, str(MAIN))
     import generate_motion
     generate_motion.write(ROOT, output / "motion_config.h")

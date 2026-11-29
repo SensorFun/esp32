@@ -710,6 +710,7 @@ void worker(common::Application &app) {
             diagnostic_eventf("warning", "Camera recovery attempt %d with sensor power cycle", recovery_attempts + 1);
             const esp_err_t recovered = camera_recover(true);
             if (recovered == ESP_OK) {
+                recorder_prepare_pre_roll();
                 capture_fault = false;
                 recovery_attempts = 0;
                 settings_pending = true;
@@ -757,7 +758,10 @@ void worker(common::Application &app) {
             // Never abort: keep Wi-Fi, viewers, logs and core dump download
             // reachable, and recover the camera on the schedule above.
             camera_ready = true;
-            if (started == ESP_OK) diagnostic_event("info", "Camera initialized");
+            if (started == ESP_OK) {
+                recorder_prepare_pre_roll();
+                diagnostic_event("info", "Camera initialized");
+            }
             else camera_failed(started, "Camera initialization");
         }
         if (!server) start_server();

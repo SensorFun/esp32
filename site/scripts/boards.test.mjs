@@ -16,8 +16,8 @@ function fakeWorkspace() {
   writeFileSync(path.join(root, 'config/boards/images/a.png'), 'png');
   writeFileSync(path.join(root, 'config/boards/maker.yaml'),
     'board_a:\n  name: Board A\n  target: esp32s3\n  image: images/a.png\nboard_b:\n  name: Board B\n  target: esp32\n');
-  mkdirSync(path.join(root, 'config/firmware'), { recursive: true });
-  writeFileSync(path.join(root, 'config/firmware/webrtc.yaml'), 'name: WebRTC\ndescription: Camera firmware\nboards: all\n');
+  mkdirSync(path.join(root, 'projects/webrtc/config'), { recursive: true });
+  writeFileSync(path.join(root, 'projects/webrtc/config/webrtc.yaml'), 'name: WebRTC\ndescription: Camera firmware\nboards: all\n');
   return root;
 }
 
@@ -54,24 +54,25 @@ test('the firmware catalog resolves boards like the Python build list', () => {
   const root = fakeWorkspace();
   writeFileSync(path.join(root, 'config/boards/maker.yaml'),
     'board_a:\n  name: Board A\n  target: esp32s3\n  supported_frame_grabber: [ov]\nboard_b:\n  name: Board B\n  target: esp32\n');
-  writeFileSync(path.join(root, 'config/firmware/webrtc.yaml'),
+  writeFileSync(path.join(root, 'projects/webrtc/config/webrtc.yaml'),
     'name: WebRTC\ndescription: Camera firmware\nboards: all\nrequires_frame_grabber: true\nafter_flash:\n  text: Open it.\n  link: /projects/webrtc\n');
-  writeFileSync(path.join(root, 'config/firmware/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: [board_b]\n');
+  mkdirSync(path.join(root, 'projects/blink/config'), { recursive: true });
+  writeFileSync(path.join(root, 'projects/blink/config/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: [board_b]\n');
   const firmwares = readFirmwareCatalog(root);
   assert.deepEqual(firmwares.map(({ id, boards, afterFlash }) => ({ id, boards, afterFlash })), [
     { id: 'blink', boards: ['board_b'], afterFlash: { text: '', link: '' } },
     { id: 'webrtc', boards: ['board_a'], afterFlash: { text: 'Open it.', link: '/projects/webrtc' } },
   ]);
-  writeFileSync(path.join(root, 'config/firmware/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: [missing]\n');
+  writeFileSync(path.join(root, 'projects/blink/config/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: [missing]\n');
   assert.throws(() => readFirmwareCatalog(root), /known board IDs/);
-  writeFileSync(path.join(root, 'config/firmware/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: all\nafter_flash:\n  link: "javascript:alert(1)"\n');
+  writeFileSync(path.join(root, 'projects/blink/config/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: all\nafter_flash:\n  link: "javascript:alert(1)"\n');
   assert.throws(() => readFirmwareCatalog(root), /after_flash.link/);
   mkdirSync(path.join(root, 'projects/blink'), { recursive: true });
   writeFileSync(path.join(root, 'projects/blink/setup.html'), '<!doctype html>');
-  writeFileSync(path.join(root, 'config/firmware/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: all\nprovisioning:\n  page: projects/blink/setup.html\n');
+  writeFileSync(path.join(root, 'projects/blink/config/blink.yaml'), 'name: Blink\ndescription: Blinks\nboards: all\nprovisioning:\n  page: projects/blink/setup.html\n');
   assert.equal(readFirmwareCatalog(root).find(item => item.id === 'blink').provisioning.page, path.join(root, 'projects/blink/setup.html'));
   for (const page of ['../outside.html', 'projects/blink/missing.html', 'projects/blink/setup.txt']) {
-    writeFileSync(path.join(root, 'config/firmware/blink.yaml'), `name: Blink\ndescription: Blinks\nboards: all\nprovisioning:\n  page: ${page}\n`);
+    writeFileSync(path.join(root, 'projects/blink/config/blink.yaml'), `name: Blink\ndescription: Blinks\nboards: all\nprovisioning:\n  page: ${page}\n`);
     assert.throws(() => readFirmwareCatalog(root), /provisioning.page/);
   }
 });

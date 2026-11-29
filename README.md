@@ -20,7 +20,7 @@ shared components.
 - `config/boards/`: manufacturer dictionaries of board names, header paths, chip targets, memory clocks, network tuning, and supported frame grabbers.
 - `cmake/board.cmake`: shared board selection for native firmware projects.
 - `docker/`: base and development Docker images and Compose.
-- `config/`: Hydra firmware build and flash configuration; `config/firmware/` lists flashable firmware.
+- `config/`: shared Hydra firmware build and flash configuration.
 - `tools/`: configuration-driven firmware build and flash entry points.
 
 ## Local use
@@ -144,7 +144,7 @@ bridges, plus `config/device/*.yaml` to identify known boards. If several
 ports remain ambiguous, select one with `port=...`; if none are detected, connect
 the board or provide its port explicitly.
 
-For the browser flasher, `config/firmware/<project>.yaml` lists which
+For the browser flasher, `projects/<project>/config/<project>.yaml` lists which
 projects are flashable and for which boards. `python3 tools/firmware_artifacts.py`
 builds and packages every listed pair into `build/firmware/`; CI runs the same
 script. See [the site README](site/README.md#flasher).

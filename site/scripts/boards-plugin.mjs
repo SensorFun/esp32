@@ -1,5 +1,5 @@
 // Vite plugin: board catalog (config/boards/*.yaml), flashable firmware catalog
-// (config/firmware/*.yaml), and packages built by tools/firmware_artifacts.py in
+// (projects/<project>/config/<project>.yaml), and packages built by tools/firmware_artifacts.py in
 // build/firmware/<project>/<board>/. Python's esp32_workspace.firmware_catalog
 // is the authoritative validator; this mirrors its board resolution.
 import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
@@ -34,13 +34,18 @@ export function readCatalog(workspace) {
 }
 
 // Flashable projects with their resolved boards, as Python's build_pairs lists them.
-export function readFirmwareCatalog(workspace, boards = readCatalog(workspace)) {
-  const folder = path.join(workspace, 'config/firmware');
+function projectDirectories(workspace) {
+  const folder = path.join(workspace, 'projects');
   if (!existsSync(folder)) return [];
+  return readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => entry.name).sort();
+}
+
+export function readFirmwareCatalog(workspace, boards = readCatalog(workspace)) {
   const ids = boards.map(board => board.id);
-  return readdirSync(folder).filter(name => name.endsWith('.yaml')).sort().map(file => {
-    const id = file.slice(0, -'.yaml'.length);
-    const entry = parse(readFileSync(path.join(folder, file), 'utf8')) ?? {};
+  return projectDirectories(workspace).flatMap(id => {
+    const file = path.join(workspace, 'projects', id, 'config', id + '.yaml');
+    if (!existsSync(file)) return [];
+    const entry = parse(readFileSync(file, 'utf8')) ?? {};
     if (!idPattern.test(id) || typeof entry.name !== 'string' || typeof entry.description !== 'string') throw Error(`Invalid firmware entry ${file}`);
     let selected = entry.boards === 'all' ? ids : entry.boards;
     if (!Array.isArray(selected) || selected.some(board => !ids.includes(board))) throw Error(`${file}: boards must be "all" or known board IDs`);
@@ -57,7 +62,7 @@ export function readFirmwareCatalog(workspace, boards = readCatalog(workspace)) 
       }
       provisioning = { page: resolved };
     }
-    return { id, name: entry.name, description: entry.description, boards: [...new Set(selected)].sort(), afterFlash: { text: after.text ?? '', link: after.link ?? '' }, provisioning, file: path.join(folder, file) };
+    return [{ id, name: entry.name, description: entry.description, boards: [...new Set(selected)].sort(), afterFlash: { text: after.text ?? '', link: after.link ?? '' }, provisioning, file }];
   });
 }
 
@@ -121,7 +126,8 @@ export function boardsPlugin(workspace) {
       return catalogModule(boards, firmwares);
     },
     configureServer(server) {
-      const catalogs = [path.join(workspace, 'config/boards'), path.join(workspace, 'config/firmware')];
+      const catalogs = [path.join(workspace, 'config/boards'),
+        ...projectDirectories(workspace).map(id => path.join(workspace, 'projects', id, 'config'))];
       server.watcher.add(catalogs);
       server.watcher.on('all', (_, file) => {
         if (!catalogs.some(folder => file.startsWith(folder))) return;

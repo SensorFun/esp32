@@ -1,4 +1,4 @@
-"""config/firmware decides which projects CI builds and the flasher offers."""
+"""Project firmware configs decide which projects CI builds and the flasher offers."""
 from pathlib import Path
 import sys
 import tempfile
@@ -18,12 +18,11 @@ class FirmwareCatalogTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         (self.root / 'config/boards').mkdir(parents=True)
-        (self.root / 'config/firmware').mkdir()
         (self.root / 'config/boards/maker.yaml').write_text(yaml.safe_dump({
             'cam': {'name': 'Cam', 'target': 'esp32s3', 'supported_frame_grabber': ['ov']},
             'plain': {'name': 'Plain', 'target': 'esp32'}}))
         for project in ('camera', 'blink'):
-            (self.root / 'projects' / project).mkdir(parents=True)
+            (self.root / 'projects' / project / 'config').mkdir(parents=True)
             (self.root / 'projects' / project / 'CMakeLists.txt').write_text('')
         self.entries = {'camera': {'name': 'Camera', 'description': 'Streams video.', 'boards': 'all', 'requires_frame_grabber': True,
                                    'private_settings': ['CONFIG_SECRET'], 'after_flash': {'text': 'Open it.', 'link': '/projects/camera'}},
@@ -32,7 +31,7 @@ class FirmwareCatalogTests(unittest.TestCase):
 
     def save(self):
         for project, entry in self.entries.items():
-            (self.root / 'config/firmware' / f'{project}.yaml').write_text(yaml.safe_dump(entry))
+            (self.root / 'projects' / project / 'config' / f'{project}.yaml').write_text(yaml.safe_dump(entry))
 
     def test_real_catalog_offers_every_project_for_existing_boards(self):
         catalog = load_firmware(ROOT)

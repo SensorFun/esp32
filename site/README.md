@@ -119,8 +119,8 @@ see an explanation instead.
 What it offers comes from two catalogs, read at build time by
 `scripts/boards-plugin.mjs`, so adding an entry needs no site changes:
 
-- `config/firmware/<project>.yaml`: each flashable project, its boards, and
-  what to do after flashing ([fields](../config/firmware/README.md)).
+- `projects/<project>/config/<project>.yaml`: each flashable project, its boards, and
+  what to do after flashing ([fields](../projects/README.md)).
 - `config/boards/*.yaml`: each board's `name` and `image`.
 
 Packages come from `build/firmware/<project>/<board>/`, produced by
@@ -171,7 +171,7 @@ while starting, or lower the speed.
 ### Adding a flashable project
 
 1. Create `projects/<project>/` as described in the main README.
-2. Add `config/firmware/<project>.yaml` with `name`, `description`, `boards`,
+2. Add `projects/<project>/config/<project>.yaml` with `name`, `description`, `boards`,
    and optionally `requires_frame_grabber`, `private_settings`, `after_flash`.
 3. Check the build list: `python3 tools/firmware_artifacts.py --list`.
 

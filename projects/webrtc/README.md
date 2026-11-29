@@ -264,7 +264,7 @@ driven by the same data-channel commands. The firmware describes every setting
 Changes apply on the camera right away, like camera settings; select Save to store
 them in NVS so they survive a reboot.
 
-Defaults and allowed values for both tabs are in `config/motion/motion.yaml`, in
+Defaults and allowed values for both tabs are in `projects/webrtc/config/motion.yaml`, in
 the same `switch`/`options`/`range` format as the sensor profiles (a `range` is
 `[min, max, step]`). The build generates `motion_config.h` from it
 (`main/generate_motion.py`); after editing it, build and then flash (`tools/flash.py`
@@ -274,6 +274,13 @@ on the camera take precedence: select Reset to Default, or flash with
 `clear_nvs=true`, to use new defaults. A sensor restart (a capture size switch or
 recovery) pauses analysis for 1 s while auto exposure settles, so the change in
 brightness is not reported as motion.
+
+At camera startup the recorder reserves the percentage of allocatable PSRAM
+specified by `pre_roll_psram_percent` in `projects/webrtc/config/webrtc.yaml`
+(20%). The buffer holds up to one second of full-resolution JPEGs before a
+motion trigger. Larger JPEGs evict older frames as needed. The recorder writes
+the available frames first in capture order and then continues with live frames.
+If the reservation fails, the camera logs the failure and can still record.
 
 - **Detection** runs on the board even with no viewer connected or Wi-Fi down.
   The **Motion detection** tab shows the analysis size, such as 80 × 60 for

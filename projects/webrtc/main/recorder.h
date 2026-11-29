@@ -7,9 +7,10 @@
 // MJPEG AVI clips on the SD card, stored as
 // REC/YYYYMMDD/HHMMSS.AVI (UTC; 8.3 names work without FAT long-name support).
 void recorder_start();
+void recorder_prepare_pre_roll();
 bool recorder_available();
 void recorder_set_motion_capture(bool active);
-// Whether the write queue would accept a post-trigger frame now.
+// Whether the pre-roll buffer or write queue can use a frame now.
 bool recorder_frame_due(const MotionSettings &settings, int64_t now);
 // Copies an accepted JPEG frame for the recorder task.
 void recorder_feed(const camera_fb_t *frame, const MotionSettings &settings);

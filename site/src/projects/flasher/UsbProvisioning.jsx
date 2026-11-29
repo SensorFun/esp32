@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { firmwares } from 'virtual:board-catalog';
 import { openUsbSession, usbSetupApi } from './usbSetup.mjs';
 
-// The project's own setup page (config/firmware/<project>.yaml provisioning.page),
+// The project's own setup page (projects/<project>/config/<project>.yaml provisioning.page),
 // with fetch routed to the USB session.
 const shim = '<script>window.fetch=(path,options)=>frameElement.usbFetch(String(path),options);</script>';
 const withShim = page => page.replace('<script>', `${shim}<script>`);

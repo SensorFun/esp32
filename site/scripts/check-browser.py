@@ -97,7 +97,7 @@ with sync_playwright() as p:
         'esp32_ai-thinker_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False},
         'esp32s3n16r8_espressif_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False},
     }}
-    firmware_catalog = {path.stem: yaml.safe_load(path.read_text()) for path in sorted((workspace / 'config/firmware').glob('*.yaml'))}
+    firmware_catalog = {path.stem: yaml.safe_load(path.read_text()) for path in sorted((workspace / 'projects').glob('*/config/*.yaml')) if path.stem == path.parent.parent.name}
     def serve_firmware(route):
         relative = route.request.url.split('/firmware/', 1)[1].split('?')[0]
         if relative == 'index.json':
@@ -208,7 +208,7 @@ with sync_playwright() as p:
         expect(flash).to_be_disabled()
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         context.close()
-    # Every config/firmware project is offered; ?project= links straight to one.
+    # Every configured firmware project is offered; ?project= links straight to one.
     context = browser.new_context(viewport={'width': 1280, 'height': 1000})
     context.add_init_script(fake_serial)
     page = context.new_page()

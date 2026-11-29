@@ -1,7 +1,7 @@
 # Flashable firmware
 
-Each `<project>.yaml` here makes `projects/<project>` available in the browser
-flasher and in CI. A project without a file is not built or offered.
+Each `projects/<project>/config/<project>.yaml` makes its project available in
+the browser flasher and in CI. Only projects with that file are built or offered.
 
 | Field | Meaning |
 |---|---|

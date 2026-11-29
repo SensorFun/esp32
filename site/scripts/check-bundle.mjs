@@ -1,6 +1,6 @@
 // Checks firmware bundled into a built site: complete, flashable, and never private.
 // Usage: node scripts/check-bundle.mjs dist [--all-boards]
-// --all-boards requires a package for every project/board pair in config/firmware.
+// --all-boards requires a package for every project/board pair in the project firmware catalog.
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -13,7 +13,7 @@ export function checkBundle(dist, workspace, { allBoards = false } = {}) {
   const manifest = JSON.parse(readFileSync(path.join(dist, 'firmware/index.json'), 'utf8'));
   const problems = [];
   const bundled = [];
-  for (const project of Object.keys(manifest)) if (!firmwares.some(item => item.id === project)) problems.push(`${project}: not in config/firmware`);
+  for (const project of Object.keys(manifest)) if (!firmwares.some(item => item.id === project)) problems.push(`${project}: not in the project firmware catalog`);
   for (const firmware of firmwares) {
     const project = firmware.id;
     const packages = manifest[project] ?? {};
@@ -22,7 +22,7 @@ export function checkBundle(dist, workspace, { allBoards = false } = {}) {
       const board = catalog.find(item => item.id === id);
       const folder = path.join(dist, 'firmware', project, id);
       try {
-        if (!board || !firmware.boards.includes(id)) throw Error(`config/firmware/${project}.yaml does not offer this board`);
+        if (!board || !firmware.boards.includes(id)) throw Error(`projects/${project}/config/${project}.yaml does not offer this board`);
         if (entry.private) throw Error('private build (has private settings such as a signaling secret) must not be published');
         const info = JSON.parse(readFileSync(path.join(folder, 'build.json'), 'utf8'));
         if (info.private) throw Error('build.json marks this build private');

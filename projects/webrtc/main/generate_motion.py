@@ -1,6 +1,6 @@
 """Generate the motion detection and recording defaults from the workspace YAML.
 
-config/motion/motion.yaml gives each setting its default and allowed values.
+projects/webrtc/config/motion.yaml gives each setting its default and allowed values.
 The firmware's settings struct and field table read the generated constants.
 Missing or unknown settings, malformed value sets and defaults outside their
 allowed values fail the build rather than being dropped.
@@ -65,7 +65,7 @@ def setting(name, spec, kind):
 
 
 def load(root):
-    data = yaml.safe_load((root / 'config/motion/motion.yaml').read_text())
+    data = yaml.safe_load((root / 'projects/webrtc/config/motion.yaml').read_text())
     if not isinstance(data, dict) or data.get('name') != 'motion' or set(data) - {'name', 'detection', 'recording'}:
         raise ValueError('motion.yaml must have name: motion and detection and recording groups only')
     specs = {}
@@ -82,8 +82,13 @@ def load(root):
 
 def generate(root):
     settings = load(root)
-    lines = ['// Generated from config/motion/motion.yaml; do not edit.', '#pragma once', '',
+    project = yaml.safe_load((root / 'projects/webrtc/config/webrtc.yaml').read_text())
+    percent = project.get('pre_roll_psram_percent') if isinstance(project, dict) else None
+    if type(percent) is not int or not 0 <= percent <= 100:
+        raise ValueError('webrtc.yaml: pre_roll_psram_percent must be an integer in 0–100')
+    lines = ['// Generated from the WebRTC project configuration; do not edit.', '#pragma once', '',
              'namespace motion_config {',
+             f'constexpr int pre_roll_psram_percent = {percent};',
              'struct Range { double min, max, step; };']
     for name, (_, kind) in SETTINGS.items():
         spec = settings[name]

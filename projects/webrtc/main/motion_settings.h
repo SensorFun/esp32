@@ -1,7 +1,7 @@
 #pragma once
 
 // Motion detection and SD recording settings. Defaults and allowed values come
-// from config/motion/motion.yaml (motion_config.h is generated from it at build
+// from projects/webrtc/config/motion.yaml (motion_config.h is generated from it at build
 // time); viewers render whatever motion_command returns.
 #include "motion_config.h"
 struct MotionSettings {

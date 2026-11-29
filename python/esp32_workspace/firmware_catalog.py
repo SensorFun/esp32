@@ -1,4 +1,4 @@
-"""Flashable firmware catalog: config/firmware/<project>.yaml.
+"""Flashable firmware catalog from each project's config directory.
 
 Each file makes projects/<project> available to CI builds and the browser
 flasher, for the boards it lists. Uses plain PyYAML so host tools and CI can
@@ -32,16 +32,23 @@ def load_firmware(root: Path, check_sources: bool = True) -> dict:
     """check_sources=False skips projects/<project> checks where only one project is mounted."""
     boards = board_entries(root)
     catalog = {}
-    for path in sorted((root / 'config/firmware').glob('*.yaml')):
+    for path in sorted((root / 'projects').glob('*/config/*.yaml')):
         project = path.stem
+        if path.parent.parent.name != project:
+            continue
         entry = yaml.safe_load(path.read_text())
         if not ID_RE.fullmatch(project) or (check_sources and not (root / 'projects' / project / 'CMakeLists.txt').is_file()):
             raise ValueError(f'{path.name}: no firmware project projects/{project}')
         if not isinstance(entry, dict):
             raise ValueError(f'{path.name}: expected a mapping')
-        unknown = set(entry) - {'name', 'description', 'boards', 'requires_frame_grabber', 'private_settings', 'after_flash', 'provisioning'}
+        unknown = set(entry) - {'name', 'description', 'boards', 'requires_frame_grabber', 'private_settings',
+                                'after_flash', 'provisioning', 'pre_roll_psram_percent'}
         if unknown:
             raise ValueError(f'{path.name}: unknown fields {sorted(unknown)}')
+        if 'pre_roll_psram_percent' in entry:
+            percent = entry['pre_roll_psram_percent']
+            if type(percent) is not int or not 0 <= percent <= 100:
+                raise ValueError(f'{path.name}: pre_roll_psram_percent must be an integer in 0–100')
         for field in ('name', 'description'):
             if not isinstance(entry.get(field), str) or not entry[field].strip():
                 raise ValueError(f'{path.name}: {field} is required')

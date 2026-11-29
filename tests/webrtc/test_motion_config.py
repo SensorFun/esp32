@@ -1,4 +1,4 @@
-"""config/motion/motion.yaml supplies the firmware's motion and recording defaults."""
+"""projects/webrtc/config/motion.yaml supplies the firmware's motion and recording defaults."""
 from pathlib import Path
 import shutil
 import sys
@@ -16,15 +16,16 @@ class MotionConfigTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)
-        (self.root / 'config/motion').mkdir(parents=True)
-        shutil.copy(ROOT / 'config/motion/motion.yaml', self.root / 'config/motion/motion.yaml')
-        self.data = yaml.safe_load((self.root / 'config/motion/motion.yaml').read_text())
+        (self.root / 'projects/webrtc/config').mkdir(parents=True)
+        shutil.copy(ROOT / 'projects/webrtc/config/motion.yaml', self.root / 'projects/webrtc/config/motion.yaml')
+        shutil.copy(ROOT / 'projects/webrtc/config/webrtc.yaml', self.root / 'projects/webrtc/config/webrtc.yaml')
+        self.data = yaml.safe_load((self.root / 'projects/webrtc/config/motion.yaml').read_text())
 
     def tearDown(self):
         self.temp.cleanup()
 
     def generate(self):
-        (self.root / 'config/motion/motion.yaml').write_text(yaml.safe_dump(self.data))
+        (self.root / 'projects/webrtc/config/motion.yaml').write_text(yaml.safe_dump(self.data))
         return generate_motion.generate(self.root)
 
     def test_workspace_defaults_are_embedded(self):

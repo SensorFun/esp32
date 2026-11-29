@@ -6,7 +6,8 @@ execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/main/
 execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/main/generate_motion.py"
     "${WORKSPACE_ROOT}" "${CMAKE_BINARY_DIR}/motion_config.h" COMMAND_ERROR_IS_FATAL ANY)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${WORKSPACE_ROOT}/config/motion/motion.yaml"
+    "${CMAKE_CURRENT_LIST_DIR}/config/motion.yaml"
+    "${CMAKE_CURRENT_LIST_DIR}/config/webrtc.yaml"
     "${CMAKE_CURRENT_LIST_DIR}/main/generate_motion.py"
     "${WORKSPACE_ROOT}/config/frame_grabber/ov.yaml"
     "${WORKSPACE_ROOT}/config/frame_grabber/gc.yaml"

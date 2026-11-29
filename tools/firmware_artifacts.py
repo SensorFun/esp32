@@ -2,7 +2,7 @@
 #!/usr/bin/env python3
 """Build flashable firmware and package it for the browser flasher.
 
-config/firmware/<project>.yaml lists which projects are flashable and for
+projects/<project>/config/<project>.yaml lists which projects are flashable and for
 which boards. CI and local runs use the same steps and espressif/idf image:
 
     python3 tools/firmware_artifacts.py                  # every project and board, in Docker
@@ -60,7 +60,7 @@ def package(root: Path, project: str, board: str, commit: str, release: bool = F
     metadata = load_board(root, board)
     firmware = load_firmware(root, check_sources=not IN_CONTAINER).get(project)
     if not firmware or board not in firmware['boards']:
-        raise ValueError(f'config/firmware does not offer {project} for {board}')
+        raise ValueError(f'The project firmware catalog does not offer {project} for {board}')
     build = (root / 'build' / project / board).resolve()
     args_file = build / 'flasher_args.json'
     if not args_file.is_file():
@@ -196,7 +196,7 @@ def build_in_docker(root: Path, project: str, board: str, commit: str, ci: bool 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--project', action='append', help='Project from config/firmware; repeat for several (default: all)')
+    parser.add_argument('--project', action='append', help='Project from the firmware catalog; repeat for several (default: all)')
     parser.add_argument('--board', action='append', help='Board ID from config/boards; repeat for several (default: all)')
     parser.add_argument('--package-only', action='store_true', help='Package existing build/<project>/<board> folders without building')
     parser.add_argument('--ci', action='store_true', help='Build each board fresh with default settings, exactly as CI does')
@@ -209,7 +209,7 @@ def main() -> int:
         print(json.dumps(pairs))
         return 0
     if not pairs:
-        parser.error('No flashable firmware matches; see config/firmware')
+        parser.error('No flashable firmware matches; see projects/README.md')
     commit = args.commit or commit_id(ROOT)
     in_container = IN_CONTAINER
     if args.ci and (in_container or args.package_only):

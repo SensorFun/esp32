@@ -2,6 +2,7 @@
 #include "recorder.h"
 #include "motion_detector.h"
 #include "avi_writer.h"
+#include "pre_roll.h"
 #include "sd_card.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -46,6 +47,8 @@ struct Frame {
 QueueHandle_t queue;
 SemaphoreHandle_t sd_lock;   // Serializes mount changes with list/delete/open.
 SemaphoreHandle_t state_lock;
+SemaphoreHandle_t pre_roll_lock;  // Held by the recorder while draining to SD.
+motion::PreRoll pre_roll;
 std::atomic<size_t> buffered{0};
 size_t budget = 0;
 // Shared state, guarded by state_lock.
@@ -251,6 +254,7 @@ void record(void *) {
             clip.close();
             Frame queued;
             while (xQueueReceive(queue, &queued, 0) == pdTRUE) release(queued);
+            { Guard guard(pre_roll_lock); pre_roll.clear(); }
             pause_acknowledged = true;
             continue;
         }
@@ -261,6 +265,7 @@ void record(void *) {
             clip.close();
             session = current_session;
             retry_open = 0;
+            if (session) { Guard guard(pre_roll_lock); pre_roll.clear(); }
         }
         const int64_t now = esp_timer_get_time();
         const MotionSettings s = motion_settings();
@@ -268,6 +273,7 @@ void record(void *) {
             if (received) release(frame);
             // Close files first; frames captured meanwhile are dropped.
             clip.close();
+            { Guard guard(pre_roll_lock); pre_roll.clear(); }
             esp_err_t err;
             {
                 Guard sd(sd_lock);
@@ -300,6 +306,7 @@ void record(void *) {
         const bool wanted = (session || (s.enabled && s.record)) && sd_card::state() == sd_card::State::mounted;
         if (!wanted) {
             if (received) release(frame);
+            { Guard guard(pre_roll_lock); pre_roll.clear(); }
             if (session) {
                 set_error("SD card unavailable; manual recording stopped");
                 finish_manual();
@@ -309,14 +316,32 @@ void record(void *) {
             continue;
         }
         if (received) {
-            // Only frames captured after a confirmed trigger (or during a
-            // manual session) enter this queue. There is no pre-roll.
             if (frame.manual_id == session && (session || now >= retry_open)) {
                 if (clip.is_open() && !clip.matches(frame)) clip.close();
-                if (!clip.is_open() && !clip.open(frame, s.overwrite_oldest)) {
+                bool opened = clip.is_open(), written = true;
+                if (!opened && !session) {
+                    Guard guard(pre_roll_lock);
+                    pre_roll.prune(frame.time, frame.width, frame.height);
+                    auto buffered_frame = pre_roll.front();
+                    const bool has_prefix = buffered_frame.data && buffered_frame.time < frame.time;
+                    const Frame first = has_prefix
+                        ? Frame{buffered_frame.data, uint32_t(buffered_frame.size), frame.width, frame.height, buffered_frame.time, 0}
+                        : frame;
+                    opened = clip.open(first, s.overwrite_oldest);
+                    while (clip.is_open() && written && buffered_frame.data && buffered_frame.time < frame.time) {
+                        const Frame prefix{buffered_frame.data, uint32_t(buffered_frame.size), frame.width, frame.height,
+                                           buffered_frame.time, 0};
+                        written = clip.write(prefix, s.overwrite_oldest);
+                        pre_roll.pop();
+                        buffered_frame = pre_roll.front();
+                    }
+                } else if (!opened) {
+                    opened = clip.open(frame, s.overwrite_oldest);
+                }
+                if (!opened) {
                     if (session) finish_manual();
                     else retry_open = now + 10 * kSecond;
-                } else if (!clip.write(frame, s.overwrite_oldest)) {
+                } else if (!written || (clip.is_open() && !clip.write(frame, s.overwrite_oldest))) {
                     ESP_LOGE(TAG, "SD write failed; unmounting card");
                     clip.abort();
                     set_error("SD card write failed");
@@ -359,7 +384,8 @@ void recorder_start() {
     queue = xQueueCreate(48, sizeof(Frame));
     sd_lock = xSemaphoreCreateRecursiveMutex();
     state_lock = xSemaphoreCreateRecursiveMutex();
-    ESP_ERROR_CHECK(queue && sd_lock && state_lock ? ESP_OK : ESP_ERR_NO_MEM);
+    pre_roll_lock = xSemaphoreCreateRecursiveMutex();
+    ESP_ERROR_CHECK(queue && sd_lock && state_lock && pre_roll_lock ? ESP_OK : ESP_ERR_NO_MEM);
     budget = std::clamp<size_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 4, 512 * 1024, 3 * 1024 * 1024);
     {
         Guard sd(sd_lock);
@@ -372,6 +398,25 @@ void recorder_start() {
         ESP_ERROR_CHECK(ESP_ERR_NO_MEM);
 }
 
+void recorder_prepare_pre_roll() {
+    static bool attempted = false;
+    if (attempted) return;
+    attempted = true;
+    // Use the ordinary PSRAM heap so this works on the original ESP32 too,
+    // where some chips have more PSRAM than the heap can address.
+    const size_t bytes = heap_caps_get_total_size(MALLOC_CAP_SPIRAM) * motion_config::pre_roll_psram_percent / 100;
+    if (!bytes) return;
+    auto *memory = static_cast<uint8_t *>(heap_caps_malloc(bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!memory) {
+        ESP_LOGW(TAG, "Could not reserve %u bytes of PSRAM for pre-roll", unsigned(bytes));
+        return;
+    }
+    Guard guard(pre_roll_lock);
+    pre_roll.reserve(memory, bytes);
+    budget = std::min(budget, heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 2);
+    ESP_LOGI(TAG, "Reserved %u bytes of PSRAM for pre-roll", unsigned(bytes));
+}
+
 
 bool recorder_available() { return sd_card::state() == sd_card::State::mounted && !format_requested; }
 
@@ -381,22 +426,30 @@ void recorder_set_motion_capture(bool active) { motion_capture = active; }
 // write queue has room. When the card writes slower than the camera captures,
 // frames are skipped until the queue drains.
 bool recorder_frame_due(const MotionSettings &s, int64_t) {
-    return motion_capture && s.record && recorder_available() && buffered < budget;
+    return s.enabled && s.record && recorder_available() &&
+        (motion_capture ? buffered < budget : pre_roll.available());
 }
 
 static void queue_frame(const camera_fb_t *frame, int64_t now, uint32_t session) {
     if (frame->format != PIXFORMAT_JPEG || buffered + frame->len > budget) return;
-    Frame copy{static_cast<uint8_t *>(heap_caps_malloc(frame->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)), uint32_t(frame->len),
+    auto *data = static_cast<uint8_t *>(heap_caps_malloc(frame->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    if (!data) return;
+    memcpy(data, frame->buf, frame->len);
+    Frame copy{data, uint32_t(frame->len),
                uint16_t(frame->width), uint16_t(frame->height), now, session};
-    if (!copy.data) return;
-    memcpy(copy.data, frame->buf, frame->len);
     buffered += copy.length;
     if (xQueueSend(queue, &copy, 0) != pdTRUE) release(copy);
 }
 
 void recorder_feed(const camera_fb_t *frame, const MotionSettings &s) {
     const int64_t now = esp_timer_get_time();
-    if (recorder_frame_due(s, now)) queue_frame(frame, now, 0);
+    if (!recorder_frame_due(s, now)) return;
+    if (motion_capture) { queue_frame(frame, now, 0); return; }
+    // A slow SD card must never stall the capture worker.
+    if (frame->format == PIXFORMAT_JPEG && xSemaphoreTakeRecursive(pre_roll_lock, 0) == pdTRUE) {
+        pre_roll.push(frame->buf, frame->len, now, frame->width, frame->height);
+        xSemaphoreGiveRecursive(pre_roll_lock);
+    }
 }
 
 ManualRecording recorder_manual_state() { return manual_state.load(); }
