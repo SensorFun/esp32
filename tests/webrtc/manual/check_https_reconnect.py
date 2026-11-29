@@ -1,4 +1,4 @@
-"""Verify local HTML, settings module and WebRTC after repeated hardware resets.
+"""Verify local HTML, settings module and WebRTC after Diagnostics reboots.
 
 The first cycle also checks the viewer's camera password: plain HTTP is not
 served, a session that skips authentication receives no frames, settings or
@@ -9,7 +9,9 @@ import secrets
 import socket
 
 from playwright.sync_api import sync_playwright
-from check_local_webrtc import add_password_argument, camera_password, connect_local, enter_password, identity, wait_js
+from check_local_webrtc import (
+    add_password_argument, camera_password, connect_local, enter_password, identity, reboot_from_diagnostics, wait_js,
+)
 
 # Wraps the page's data channel before it exists, to count binary messages
 # (video frames and recording chunks) the camera sends.
@@ -89,12 +91,12 @@ def main():
         # speculative TLS handshakes on these self-signed, per-boot identities.
         # Apply the same test trust policy at the browser network layer too.
         browser = p.chromium.launch(executable_path=args.browser, args=['--no-sandbox', '--ignore-certificate-errors'])
+        console = None
         try:
-            for cycle in range(args.cycles):
+            url = args.url
+            if url is None:
                 url, _, console = identity(args.port)
-                if args.url and url != args.url:
-                    console.close()
-                    raise AssertionError(f'After reboot {cycle + 1} the board serves {url}, not the advertised link {args.url}')
+            for cycle in range(args.cycles + 1):
                 context = browser.new_context(ignore_https_errors=True)
                 try:
                     page = context.new_page()
@@ -107,7 +109,7 @@ def main():
                     # Exercise the browser's parallel connection pool rather than
                     # serializing away the original two-socket eviction failure.
                     assert page.evaluate("async()=>Promise.all(Array.from({length:3},async()=>{const r=await fetch('/camera-settings.js',{cache:'no-store'});return r.ok&&(await r.text()).includes('sensorfan-camera-settings')}))") == [True] * 3
-                    if cycle == 0:
+                    if cycle == 1:
                         check_password_required(page, url)
                         # Its reloads abort the viewer's unread POST/DELETE
                         # response bodies (net::ERR_ABORTED); track afresh.
@@ -115,14 +117,23 @@ def main():
                     connect_local(page, password)
                     wait_js(page, "!!document.querySelector('#settings-panel').value")
                     wait_js(page, "document.querySelector('#preview').naturalWidth>0")
-                    page.locator('#disconnect').click()
-                    wait_js(page, "!document.querySelector('#connect').disabled")
                     assert not failures, f'Local requests failed: {failures}'
-                    print(f'PASS: HTTPS assets, parallel requests, camera password, controls and video after reboot {cycle + 1}/{args.cycles}', flush=True)
+                    if cycle:
+                        print(f'PASS: HTTPS assets, parallel requests, camera password, controls and video after reboot {cycle}/{args.cycles}', flush=True)
+                    if cycle < args.cycles:
+                        if console:
+                            console.close()
+                            console = None
+                        restarted_url, _, console = reboot_from_diagnostics(page, args.port)
+                        assert restarted_url == url, f'After reboot {cycle + 1} the board serves {restarted_url}, expected {url}'
+                    else:
+                        page.locator('#disconnect').click()
+                        wait_js(page, "!document.querySelector('#connect').disabled")
                 finally:
                     context.close()
-                    console.close()
         finally:
+            if console:
+                console.close()
             browser.close()
 
 

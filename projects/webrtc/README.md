@@ -381,7 +381,7 @@ images. Keep serial monitors closed while flashing or running either USB tool.
 The full hardware E2E suite (`python -m pytest tests/webrtc/e2e -v -s`) also runs
 `tests/webrtc/manual/check_https_reconnect.py` and `tests/webrtc/manual/check_camera_settings.py` after its
 public-signaling browser checks, passing the run's camera password on stdin. The HTTPS test checks HTML, the shared settings
-module, parallel requests, settings and video after repeated hardware resets.
+module, parallel requests, settings and video after repeated reboots from Diagnostics.
 On the first boot it also checks the camera password: plain HTTP is closed, a
 session that skips authentication gets only authentication errors (no frames,
 settings or recordings), and a wrong password is rejected.
@@ -389,7 +389,7 @@ The viewer allows four HTTPS sockets so browser parallel connections do not
 evict a controls-module download, and enables Connect only after controls load.
 The persistence check changes every supported camera setting to a different
 advertised value, saves through the GUI, and verifies the complete configuration
-after one USB reboot. It then resets and saves the factory defaults, comparing
+after one reboot from Diagnostics. It then resets and saves the factory defaults, comparing
 both replies with the freshly provisioned baseline. The persistence check takes
 `--url` and `--port`. A settings-only snapshot can be captured with
 `--capture --snapshot PATH`.

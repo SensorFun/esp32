@@ -34,12 +34,23 @@ class CameraConsole(serial.Serial):
             self.diagnostic_thread.join(timeout=1)
 
 
-def identity(port):
-    console = CameraConsole(port, 115200, timeout=.2)
+def identity(port, *, trigger_reboot=None):
+    console = CameraConsole(baudrate=115200, timeout=.2)
     console.dtr = False
-    console.rts = True
-    time.sleep(.1)
     console.rts = False
+    console.port = port
+    console.open()
+    try:
+        console.reset_input_buffer()
+        if trigger_reboot is None:
+            console.rts = True
+            time.sleep(.1)
+            console.rts = False
+        else:
+            trigger_reboot()
+    except BaseException:
+        console.close()
+        raise
     text = ''
     deadline = time.monotonic() + 45
     while time.monotonic() < deadline:
@@ -76,6 +87,12 @@ def identity(port):
             raise RuntimeError('\n'.join(errors))
     console.close()
     raise RuntimeError('No local camera URL; check provisioning and USB logs')
+
+
+def reboot_from_diagnostics(page, port):
+    page.get_by_role('tab', name='Diagnostics', exact=True).click()
+    button = page.locator('#logs-panel').get_by_role('button', name='Reboot camera', exact=True)
+    return identity(port, trigger_reboot=button.click)
 
 
 def wait_js(page, expression, *, arg=None, timeout=40000):

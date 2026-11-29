@@ -12,7 +12,7 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 from camera_panel import allowed_values
-from check_local_webrtc import add_password_argument, camera_password, connect_local, identity, wait_js
+from check_local_webrtc import add_password_argument, camera_password, connect_local, reboot_from_diagnostics, wait_js
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--url', required=True)
@@ -147,10 +147,9 @@ with sync_playwright() as p, ExitStack() as serial_handles:
         expected = changed_settings(metadata)
         fill_settings(page.locator('#settings-panel'), expected)
         assert_settings(click_settings(page, 'Save', 'saved'), expected, 'Save acknowledgement')
-        close(page)
-
-        url, _, console = identity(args.port)
+        url, _, console = reboot_from_diagnostics(page, args.port)
         serial_handles.callback(console.close)
+        page.close()
         assert url == args.url, f'After reboot the board serves {url}, not the advertised link {args.url}'
         page = connect()
         assert_settings(values(page.evaluate('window.snapshot')), expected, 'Settings after reboot')

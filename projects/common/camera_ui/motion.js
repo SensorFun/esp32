@@ -617,12 +617,12 @@ function defineElements() {
       this.say('Download cancelled.');
     }
     progress() {
-      const bar = this.shadowRoot.querySelector('progress'), text = this.shadowRoot.querySelector('.transfer-text');
+      const text = this.shadowRoot.querySelector('.transfer-text');
       const transfer = this.transfer;
-      if (!bar || !transfer) return;
-      bar.max = transfer.size || 1; bar.value = transfer.received;
+      if (!text || !transfer) return;
       const what = transfer.purpose === 'play' ? 'Loading clip' : 'Downloading';
       text.textContent = transfer.size ? `${what} · ${formatBytes(transfer.received)} of ${formatBytes(transfer.size)} · capture and recording paused` : 'Starting…';
+      this.updateSlider();
     }
     stopPlayer(releasePause = true) {
       if (!this.player) return;
@@ -679,12 +679,24 @@ function defineElements() {
       this.framesArrived();
     }
     loading() { return Boolean(this.player && this.transfer?.stream === this.player.stream); }
+    updateSlider() {
+      const range = this.shadowRoot.querySelector('.clip-bar input[type=range]');
+      if (!range) return;
+      const player = this.player, stream = player?.stream;
+      const transfer = this.transfer?.name === this.selected ? this.transfer : null;
+      const total = stream?.totalFrames || (stream?.complete ? stream.frames.length : 0);
+      const loaded = transfer ? (transfer.size ? transfer.received / transfer.size : 0) : player ? 1 : 0;
+      range.style.setProperty('--loaded', `${loaded * 100}%`);
+      range.max = Math.max(0, total - 1);
+      range.value = player ? player.shown < 0 && total ? Math.round(player.seek * 1e6 / stream.frameMicros) : player.index : 0;
+      range.disabled = !total || !stream?.frames.length;
+      range.hidden = !player && !transfer;
+    }
     framesArrived() {
       const player = this.player;
       if (!player) return;
       const stream = player.stream, frames = stream.frames.length;
-      const range = this.shadowRoot.querySelector('.clip-bar input[type=range]');
-      if (range) range.max = Math.max(0, (stream.totalFrames || frames) - 1);
+      this.updateSlider();
       if (player.shown < 0) {
         // Start at the clicked moment once its frame has arrived.
         let target = Math.round(player.seek * 1e6 / stream.frameMicros);
@@ -715,7 +727,12 @@ function defineElements() {
         if (!head.hidden) {
           head.style.left = `${(at - view.from) / (view.to - view.from) * 100}%`;
           const scroller = head.closest('.scroller'), x = (at - view.from) / (view.to - view.from) * scroller.scrollWidth;
-          if (x < scroller.scrollLeft || x > scroller.scrollLeft + scroller.clientWidth) this.scrollTimelineTo(at);
+          const right = scroller.scrollLeft + scroller.clientWidth;
+          if (x < scroller.scrollLeft || x > right) {
+            const margin = scroller.clientWidth / 8;
+            const left = x < scroller.scrollLeft ? x - margin : x - scroller.clientWidth + margin;
+            scroller.scrollTo({ left, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+          }
         }
       }
     }
@@ -731,8 +748,7 @@ function defineElements() {
       player.url = url;
       this.showOnPreview(url);
       if (previous) URL.revokeObjectURL(previous);
-      const range = this.shadowRoot.querySelector('.clip-bar input[type=range]');
-      if (range) range.value = player.index;
+      this.updateSlider();
       this.updateTime();
     }
     // The clip after `name` on its day that can be played, if any.
@@ -744,7 +760,7 @@ function defineElements() {
     }
     schedule() {
       const player = this.player;
-      if (!player || !player.playing) return;
+      if (!player || !player.playing || player.shown < 0) return;
       clearTimeout(player.timer);
       player.timer = setTimeout(() => {
         if (this.player !== player) return;
@@ -882,9 +898,19 @@ function defineElements() {
       };
       if (player) {
         const range = bar.querySelector('input[type=range]');
-        range.hidden = false;
-        range.max = Math.max(0, (player.stream.totalFrames || player.stream.frames.length) - 1);
-        range.oninput = () => { player.playing = false; player.waiting = false; clearTimeout(player.timer); this.updatePlayButton(); this.showFrame(Number(range.value)); };
+        range.oninput = () => {
+          const index = Number(range.value);
+          player.playing = false;
+          player.waiting = false;
+          clearTimeout(player.timer);
+          this.updatePlayButton();
+          if (index < player.stream.frames.length) this.showFrame(index);
+          else {
+            player.seek = index * player.stream.frameMicros / 1e6;
+            player.shown = -1;
+            this.updateTime();
+          }
+        };
       }
       return bar;
     }
@@ -916,10 +942,16 @@ function defineElements() {
         button.clip{display:grid;gap:2px;width:100%;text-align:left;background:transparent;color:inherit;font-weight:400;border:none;border-radius:0;padding:10px 14px}
         button.clip:hover{background:#17221b}li.selected button.clip{background:#10302c}button.clip strong{font-weight:600;overflow-wrap:anywhere}
         .badge{display:inline-block;margin-left:8px;font-size:12px;border-radius:999px;padding:2px 8px;border:1px solid #8c2f2f;color:#ffb1a6}
-        .transfer{display:grid;gap:8px;margin:0 0 16px}progress{width:100%;height:12px;accent-color:#00d4cb}
+        .transfer{display:grid;gap:8px;margin:0 0 16px}
         .clip-bar{display:grid;gap:10px;margin:0 0 14px;padding:12px 14px;border:1px solid #00d4cb;border-radius:8px;background:#0a110d;container-type:inline-size}.clip-bar .transfer{margin:0}
         .clip-title{display:grid;gap:2px}.clip-title strong{font-weight:600}
-        .clip-bar input[type=range]{padding:0;accent-color:#00d4cb;border:none;background:transparent}
+        .clip-bar input[type=range]{appearance:none;width:100%;height:44px;padding:0;border:none;background:transparent}
+        .clip-bar input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:linear-gradient(to right,#378b75 var(--loaded,0%),#34463b var(--loaded,0%))}
+        .clip-bar input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;margin-top:-5px;border-radius:50%;background:#00d4cb}
+        .clip-bar input[type=range]::-moz-range-track{height:8px;border-radius:4px;background:linear-gradient(to right,#378b75 var(--loaded,0%),#34463b var(--loaded,0%))}
+        .clip-bar input[type=range]::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:#00d4cb}
+        .clip-bar input[type=range]:disabled::-webkit-slider-thumb{opacity:0}
+        .clip-bar input[type=range]:disabled::-moz-range-thumb{opacity:0}
         .clip-bar>.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.clip-bar>.actions button{min-width:0}
         @container (min-width:440px){.clip-bar>.actions{grid-template-columns:repeat(4,minmax(0,1fr))}}
         .time{font-variant-numeric:tabular-nums;color:#b7c9ab}.time:empty{display:none}
@@ -930,7 +962,7 @@ function defineElements() {
       </style><section><header><div><h2>Recordings</h2><p class="muted card"></p></div><div class="actions"><button type="button" class="record" hidden></button><button type="button" class="secondary refresh">Refresh</button><button type="button" class="danger format">Format SD card</button></div></header>
       <p class="muted manual-status" aria-live="polite"></p>
       <dialog aria-labelledby="format-title" aria-describedby="format-text"><form method="dialog"><h3 id="format-title">Format the SD card?</h3><p id="format-text">This erases everything on the card, including all recordings and any other files, and creates a new FAT volume. It cannot be undone. Recording pauses until it finishes.</p><div class="actions"><button value="cancel" class="secondary keep">Cancel</button><button value="format" class="erase">Erase and format</button></div></form></dialog>
-      <div class="transfer" hidden><progress value="0" max="1"></progress><div class="actions"><span class="transfer-text muted"></span><button type="button" class="secondary cancel">Cancel</button></div></div>
+      <div class="transfer" hidden><div class="actions"><span class="transfer-text muted"></span><button type="button" class="secondary cancel">Cancel</button></div></div>
       <nav class="days" role="tablist" aria-label="Recording dates"></nav><div class="day" role="tabpanel"></div><p role="status"></p></section>`;
       const root = this.shadowRoot;
       root.querySelector('.card').textContent = cardText(list.sd);
@@ -991,9 +1023,7 @@ function defineElements() {
       if (this.transfer?.name === this.selected) root.querySelector('.clip-bar')?.prepend(root.querySelector('.transfer'));
       if (this.transfer) this.progress();
       this.updatePlayButton();
-      const range = root.querySelector('.clip-bar input[type=range]');
-      if (range && this.player) range.value = this.player.index;
-      this.updateTime();
+      this.updateSlider();
       if (this.view) this.scrollTimelineTo(center ?? (this.selected ? clipStart(this.selected)?.getTime() ?? null : null));
       this.updateTime();
       if (focused) root.querySelector(`[data-focus="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
