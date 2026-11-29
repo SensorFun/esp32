@@ -58,11 +58,14 @@ class CameraSettings extends HTMLElement {
       input[type=checkbox]::before{content:"";position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#d8e8cb;transition:transform .15s}
       input[type=checkbox]:checked{background:#00d4cb;border-color:#00d4cb}input[type=checkbox]:checked::before{transform:translateX(22px);background:#07302c}
       input,select{background:#0d180e;color:#d8e8cb;width:100%;min-width:0}input:disabled{opacity:.45}
-      .actions{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px}button{cursor:pointer;background:#00d4cb;color:#07302c;font-weight:600}button:last-child{background:transparent;color:#d8e8cb}button:disabled{opacity:.5;cursor:wait}
+      .actions{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:12px}button{cursor:pointer;background:#00d4cb;color:#07302c;font-weight:600}.actions button[type=button]{background:transparent;color:#d8e8cb}button:disabled{opacity:.5;cursor:wait}
       [role=status]{margin:0 0 20px;line-height:1.6;color:#b7c9ab}input:focus-visible,select:focus-visible,button:focus-visible{outline:2px solid #00d4cb;outline-offset:3px}
       @media(max-width:600px){section{padding:18px}input,select{font-size:16px}.actions button{flex:1}}
-    </style><section><h2>Camera settings</h2><form><div class="actions"><button type="submit">Save</button><button type="button">Reset to Default</button></div><p role="status"></p><div class="fields"></div></form></section>`;
+      button.icon{width:44px;min-width:44px;height:44px;padding:0;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:20px;line-height:1}.actions button.icon{flex:none}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}.actions{align-items:center}.sensor{margin-left:auto;color:#9fb293;font-size:13px;letter-spacing:.04em}
+    </style><section><h2 class="sr-only">Camera settings</h2><form><div class="actions"><button type="submit" class="icon" aria-label="Save" title="Save">\u2713</button><button type="button" class="icon" aria-label="Reset to Default" title="Reset to Default">\u21BA</button><span class="sensor"></span></div><p role="status"></p><div class="fields"></div></form></section>`;
+    // The Camera settings tab already names this panel; the heading stays for screen readers.
     this.shadowRoot.querySelector('h2').textContent = `Camera settings · ${this.value.sensor}`;
+    this.shadowRoot.querySelector('.sensor').textContent = this.value.sensor.toUpperCase();
     const fields = this.shadowRoot.querySelector('.fields');
     const valueOf = control => control.type === 'checkbox' ? Number(control.checked) :
       control.name === 'timing_profile' ? control.value : Number(control.value);

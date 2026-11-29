@@ -100,6 +100,10 @@ function cardText(sd) {
   return ({ unsupported: 'This board has no SD card slot', absent: 'No SD card inserted', error: 'SD card unreadable · format it here or use a FAT32 card', formatting: 'Formatting SD card… recording is paused' })[sd.state] || 'SD card unavailable';
 }
 
+// Unicode symbols keep the buttons small without an icon font. U+FE0E asks for
+// the text form where a symbol also has an emoji form.
+const ICONS = { play: '\u25B6\uFE0E', pause: '\u275A\u275A', download: '\u21E9', delete: '\u{1F5D1}\uFE0E', close: '\u2715', save: '\u2713', reset: '\u21BA' };
+
 const STYLE = `
   :host{display:block;color:#e4eadd;font:14px system-ui,sans-serif}:host([hidden]){display:none}*{box-sizing:border-box}[hidden]{display:none!important}
   section{background:#17201a;border:1px solid #2a352c;border-radius:8px;padding:24px;min-width:0}
@@ -115,6 +119,7 @@ const STYLE = `
   .pill.on{background:#3a2a12;border-color:#8a6421;color:#ffd58a}.pill.rec{background:#3b1717;border-color:#8c2f2f;color:#ffb1a6}.pill.rec::before{content:'';width:8px;height:8px;border-radius:50%;background:#ff5b4d}
   .actions{display:flex;flex-wrap:wrap;gap:12px}
   @media(max-width:600px){section{padding:18px}input,select{font-size:16px}.actions button{flex:1}}
+  button.icon{width:44px;min-width:44px;height:44px;padding:0;flex:none;display:inline-flex;align-items:center;justify-content:center;font-size:20px;line-height:1}.actions button.icon{flex:none}.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
 `;
 
 // Number fields follow the camera settings rule: up to 11 values are a list;
@@ -254,8 +259,10 @@ function defineElements() {
         :host([group=recording]){margin-bottom:18px}.save-status{margin:12px 0 18px}
         #recording-warning{color:#ffd58a;margin:0}#recording-warning:not(:empty){background:#3a2a12;border:1px solid #8a6421;border-radius:6px;padding:10px 12px;margin-bottom:12px}
       </style><section><header><h2></h2></header><div class="live pills" aria-live="polite"></div><p class="card muted"></p>
-      <form><div class="actions"><button type="submit">Save</button><button type="button" class="secondary">Reset to Default</button></div><p class="save-status" role="status"></p>${this.shows('recording') ? '<p id="recording-warning" role="status"></p>' : ''}<div class="groups"></div></form></section>`;
+      <form><div class="actions"><button type="submit" class="icon" aria-label="Save" title="Save">${ICONS.save}</button><button type="button" class="secondary icon" aria-label="Reset to Default" title="Reset to Default">${ICONS.reset}</button></div><p class="save-status" role="status"></p>${this.shows('recording') ? '<p id="recording-warning" role="status"></p>' : ''}<div class="groups"></div></form></section>`;
       this.shadowRoot.querySelector('h2').textContent = this.panel.title;
+      // The Motion detection tab already names this panel; keep the heading for screen readers.
+      this.shadowRoot.querySelector('header').classList.toggle('sr-only', this.getAttribute('group') === 'detection');
       const groups = this.shadowRoot.querySelector('.groups');
       const titles = { detection: 'Detection', recording: 'SD card recording' };
       const sets = {};
@@ -799,7 +806,13 @@ function defineElements() {
         player.playing = false; this.updatePlayButton();
       }, player.stream.frameMicros / 1000);
     }
-    updatePlayButton() { const button = this.shadowRoot.querySelector('.clip-bar .play'); if (button) button.textContent = this.player?.playing ? 'Pause' : 'Play'; }
+    updatePlayButton() {
+      const button = this.shadowRoot.querySelector('.clip-bar .play');
+      if (!button) return;
+      const playing = Boolean(this.player?.playing), label = playing ? 'Pause' : 'Play';
+      button.textContent = playing ? ICONS.pause : ICONS.play;
+      button.setAttribute('aria-label', label); button.title = label;
+    }
     clipTitle(name) { const start = clipStart(name); return start ? start.toLocaleTimeString() : `${name} (clock not set)`; }
     clipDetails(name) {
       const file = this.details.get(name);
@@ -892,7 +905,7 @@ function defineElements() {
       const bar = document.createElement('div'); bar.className = 'clip-bar';
       const start = clipStart(name);
       const title = start ? `${dayLabel(dayKey(start))} · ${start.toLocaleTimeString()}` : this.clipTitle(name);
-      bar.innerHTML = `<div class="clip-title"><strong></strong><span class="muted"></span></div><input type="range" min="0" value="0" aria-label="Clip position" hidden><span class="time"></span><div class="actions"><button type="button" class="play" data-focus="bar:play">Play</button><button type="button" class="secondary save-clip" data-focus="bar:save">Download</button><button type="button" class="danger delete" data-focus="bar:delete">Delete</button><button type="button" class="secondary close" data-focus="bar:close">Close</button></div>`;
+      bar.innerHTML = `<div class="clip-title"><strong></strong><span class="muted"></span></div><input type="range" min="0" value="0" aria-label="Clip position" hidden><span class="time"></span><div class="actions"><button type="button" class="play icon" data-focus="bar:play" aria-label="Play" title="Play">${ICONS.play}</button><button type="button" class="secondary save-clip icon" data-focus="bar:save" aria-label="Download" title="Download">${ICONS.download}</button><button type="button" class="danger delete icon" data-focus="bar:delete" aria-label="Delete" title="Delete">${ICONS.delete}</button><button type="button" class="secondary close icon" data-focus="bar:close" aria-label="Close" title="Close">${ICONS.close}</button></div>`;
       bar.querySelector('strong').textContent = title;
       bar.querySelector('.clip-title .muted').textContent = this.clipDetails(name);
       const player = this.player?.name === name ? this.player : null;
@@ -979,8 +992,7 @@ function defineElements() {
         .clip-bar input[type=range]::-moz-range-thumb{width:18px;height:18px;border:0;border-radius:50%;background:#00d4cb}
         .clip-bar input[type=range]:disabled::-webkit-slider-thumb{opacity:0}
         .clip-bar input[type=range]:disabled::-moz-range-thumb{opacity:0}
-        .clip-bar>.actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.clip-bar>.actions button{min-width:0}
-        @container (min-width:440px){.clip-bar>.actions{grid-template-columns:repeat(4,minmax(0,1fr))}}
+        .clip-bar>.actions{display:flex;flex-wrap:nowrap;gap:8px}
         .time{font-variant-numeric:tabular-nums;color:#b7c9ab}.time:empty{display:none}
         dialog{background:#17201a;color:#e4eadd;border:1px solid #8c4a3d;border-radius:10px;padding:22px;width:min(440px,calc(100vw - 32px))}dialog::backdrop{background:#000b}
         dialog h3{color:#ffb1a6;font-size:18px}dialog p{line-height:1.6;color:#d0dcc6;margin:0 0 18px}button.erase{background:#c4473a;border-color:#c4473a;color:#fff}
