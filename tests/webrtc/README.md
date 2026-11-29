@@ -154,7 +154,7 @@ python tests/webrtc/replay_motion.py --matrix tests/webrtc/config/motion-replay.
 ```
 
 The default input is `camera-2026-11-23_14-59-34.avi` in `tests/data/motion/`.
-The default case checks for motion at 160 × 120 analysis resolution.
+The detector analyzes each clip at one eighth of its width and height.
 Pass clip paths to select other fixtures. The runner compiles the firmware's
 C++ detector and its JPEG decoder (`projects/webrtc/main/tjpgd/`) with the
 host C and C++ compilers; no firmware build is needed.

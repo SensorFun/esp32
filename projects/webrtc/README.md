@@ -214,15 +214,10 @@ stream and filling its TX queue. Video admission pauses below 12 KiB of free int
 The PSRAM allocation threshold is 512 bytes to keep packet payloads out of scarce
 internal RAM. Wi-Fi and lwIP buffers stay in internal RAM: copying them from
 PSRAM slowed the ESP32's transmit queue enough to drop viewers. Camera JPEGs for live streaming and recording stay in PSRAM.
-Native JPEG sensors capture 160 × 120 by default, whether or not motion
-detection is on. The selected resolution is used only while live video streams
-or the SD card records (manually, or once motion is confirmed). A switch changes
-only the sensor's output size; the driver keeps its two PSRAM camera buffers
-sized for the largest image. Restarting the driver for every viewer connect and
-disconnect re-probed the sensor each time, and on the ESP32-CAM some probes
-found no sensor. Only a failed size change restarts the driver, with sensor
-power cut. High-resolution JPEGs
-are downscaled for motion analysis. The motion and recorder worker
+The sensor keeps the selected capture size whether the viewer is connected,
+streaming is off, or the SD card is recording. Only a change to the Resolution
+setting programs a different size during normal operation. Motion detection
+decodes JPEGs at one eighth of the capture width and height. The motion and recorder worker
 stacks remain in PSRAM. Camera capture and the peer worker run on CPU1.
 
 On the ESP32-CAM the camera clock and the sensor's pixel bus run beside the PCB
@@ -280,19 +275,12 @@ on the camera take precedence: select Reset to Default, or flash with
 recovery) pauses analysis for 1 s while auto exposure settles, so the change in
 brightness is not reported as motion.
 
-- **Detection** runs on the board even with no viewer connected, and while Wi-Fi
-  is down. Native JPEG cameras capture at 160 × 120 by default; the **Detect
-  motion** checkbox only runs the algorithm. The selected resolution is used for
-  live streaming and for recording once motion is confirmed and the SD card is
-  ready. Motion analysis uses up to 160 × 120 luma pixels in both
-  modes, keeping the camera's aspect ratio (160 × 90 at 16:9). Live frames are
-  downscaled only for analysis; 160 × 120 frames are decoded at full scale with
-  no downscaling. The private tjpgd copy decodes luma only, skipping the chroma
-  blocks and colour conversion. At 1/2 and 1/4 scale it uses a reduced inverse
-  DCT: each output pixel is the exact average of its 2 × 2 or 4 × 4 square,
-  accumulated from the few non-zero coefficients as they are decoded, so the
-  full 8 × 8 transform never runs (`tests/webrtc/test_motion_jpeg.py` checks
-  every scale in 4:2:2 and 4:2:0 against an exact reference).
+- **Detection** runs on the board even with no viewer connected or Wi-Fi down.
+  The **Motion detection** tab shows the analysis size, such as 80 × 60 for
+  640 × 480 capture and 256 × 192 for 2048 × 1536 capture. The JPEG decoder
+  uses the luma DC coefficient for each 8 × 8 block. Live streaming allows
+  up to eight analyses per second. With streaming off, each finished
+  analysis can admit the next frame at the camera and CPU's available rate.
   Single-level optical flow then runs over a grid of cells of about
   **Cell size** pixels that tiles the whole image (`main/optical_flow.cpp`), with global
   brightness changes removed. Speeds, cell size and smoothing are in analysis-image
@@ -300,9 +288,8 @@ brightness is not reported as motion.
   A cell moves when its speed reaches **Minimum speed** (analysis pixels per second;
   the detector converts it using the measured time between analysed frames, so
   the achieved analysis rate does not change sensitivity). A cell must also shift at
-least 0.6 analysis pixels between analysed frames, because sensor noise is per frame:
-with the stream off the ESP32-CAM analyses about 10 frames per second, so motion
-slower than about 6 px/s is then ignored. Motion is reported when
+  least 0.6 analysis pixels between analysed frames because sensor noise is per frame.
+  Motion is reported when
   **Moving area** percent of cells move (1-30%). Flat cells below **Minimum texture** are
   ignored. **Method** lists the available detectors; optical flow is the first.
 - **Show motion in preview** draws the moving cells, MOTION, and REC over the live picture.

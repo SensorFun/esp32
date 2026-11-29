@@ -24,7 +24,6 @@ static constexpr const char *timing_names[] = {"high_light", "mid_light", "low_l
 static sensor_t *sensor;
 static camera_config_t active_config{};
 static framesize_t configured_resolution = FRAMESIZE_QVGA;
-static bool motion_idle = false;
 static const char *sensor_name;
 // The detected sensor's controls, allowed values and defaults
 // (config/frame_grabber/sensors/<sensor>.yaml).
@@ -135,7 +134,6 @@ esp_err_t camera_start(bool restore_saved) {
     }
     if (err != ESP_OK) return err;
     active_config = cfg;
-    motion_idle = false;
     configured_resolution = FRAMESIZE_QVGA;
     sensor = esp_camera_sensor_get();
     capture_idle = false;
@@ -150,8 +148,8 @@ esp_err_t camera_start(bool restore_saved) {
     for (const auto &candidate : profiles) if (!strcmp(candidate.sensor, sensor_name)) profile = &candidate;
     if (!profile) return ESP_ERR_NOT_SUPPORTED;
     timing.set_clock_doubler(profile->clock_2x, profile->clock_2x_max);
-    // Start the sensor at QVGA, then use the profile or saved resolution
-    // for streaming. Native JPEG mode switches apply it when a viewer joins.
+    // Program the initial timing and controls, then apply the saved or
+    // profile resolution before any viewer or recorder can use the sensor.
     configured_resolution = profile->default_resolution;
     if (sensor->set_framesize(sensor, FRAMESIZE_QVGA) || !restore_timing(0)) return ESP_FAIL;
     // The camera clock and the sensor's pixel bus run beside the PCB antenna.
@@ -177,11 +175,9 @@ esp_err_t camera_start(bool restore_saved) {
     if (restore_saved) {
         esp_err_t restore_err = restore_settings();
         if (restore_err != ESP_OK) return restore_err;
-        // Raw sensors do not switch modes when a viewer joins. Apply the
-        // configured size now, including on fresh boots with no NVS settings.
-        if (is_gc() && sensor->status.framesize != configured_resolution &&
-            !set_resolution(configured_resolution)) return ESP_FAIL;
     }
+    if (sensor->status.framesize != configured_resolution &&
+        !set_resolution(configured_resolution)) return ESP_FAIL;
     const auto &size = resolution[sensor->status.framesize];
     ESP_LOGI("camera", "Detected %s; %s capture at %ux%u", sensor_name,
              is_gc() ? "YUV422 + software JPEG" : "JPEG", unsigned(size.width), unsigned(size.height));
@@ -275,7 +271,7 @@ static bool validate_values(const cJSON *values) {
 // baseline stays valid: it is re-read after every driver reset of CLKRC.
 static bool apply_values(const cJSON *values, bool force = false) {
     const int size = cJSON_GetObjectItemCaseSensitive(values, "resolution")->valueint;
-    if (!motion_idle && (sensor->status.framesize != size || (force && !is_gc())) &&
+    if (sensor->status.framesize != size &&
         !set_resolution(static_cast<framesize_t>(size))) return false;
     for (const auto &c : controls) {
         if (!supported(c)) continue;
@@ -458,65 +454,12 @@ static esp_err_t restore_controls(framesize_t size) {
     return ESP_OK;
 }
 
-bool camera_is_motion_idle() { return motion_idle; }
-
-// The 160x120 default capture also serves a stream or recording that asks
-// for 160x120, so selecting that resolution never restarts the camera.
-static bool default_capture(bool idle) { return idle || configured_resolution == FRAMESIZE_QQVGA; }
-
-bool camera_capture_change_needed(bool idle) {
-    return sensor_ready && !is_gc() && default_capture(idle) != motion_idle;
-}
-
-esp_err_t camera_select_motion_idle(bool idle) {
-    if (!sensor_ready) return ESP_ERR_INVALID_STATE;
-    // Raw sensors use a different encoder pipeline. This mode targets native JPEG.
-    idle = default_capture(idle);
-    if (is_gc() || motion_idle == idle) return ESP_OK;
-    snapshot_controls();
-    const framesize_t size = idle ? FRAMESIZE_QQVGA : configured_resolution;
-    // Change only the sensor's output size, as a resolution change does, and
-    // keep the driver with its two PSRAM buffers sized for the largest image
-    // (live video and recording need them anyway). Every viewer connect and
-    // disconnect switches modes; restarting the driver for each re-probed the
-    // sensor, and on the ESP32-CAM some probes found no sensor at all.
-    camera_frames_pause();
-    bool changed = set_resolution(size);
-    esp_err_t result = changed ? ESP_OK : ESP_FAIL;
-    if (!changed) {
-        // An SCCB write failed. Restart the driver with sensor power cut, which
-        // has cleared a hung sensor bus; a failure goes to the caller's recovery.
-        ESP_LOGW("camera", "Capture size change failed; restarting the camera with sensor power cycle");
-        sensor_ready = false;
-        esp_camera_deinit();  // Harmless when the driver is already freed.
-        power_cycle_sensor();
-        result = esp_camera_reconfigure(&active_config);
-        sensor = result == ESP_OK ? esp_camera_sensor_get() : nullptr;
-        if (result == ESP_OK && (!sensor || sensor->id.PID != restore_point.sensor_id)) result = ESP_ERR_INVALID_STATE;
-        if (result == ESP_OK) {
-            capture_idle = false;
-            gpio_set_drive_capability(gpio_num_t(XCLK_GPIO_NUM), GPIO_DRIVE_CAP_0);
-            const int drive = sensor->id.PID == OV2640_PID
-                ? sensor->set_reg(sensor, 0x109, 0x03, 0)
-                : sensor->set_reg(sensor, 0x302c, 0xc0, 0);
-            // Reinitialize the timing helper before reading its selected profile.
-            if (drive || !restore_timing(0)) result = ESP_FAIL;
-            else result = restore_controls(size);
-        }
-    }
-    if (result == ESP_OK) {
-        motion_idle = idle;
-        sensor_ready = true;
-        settle();  // Also drops frames captured at the previous size.
-    }
-    camera_frames_resume();
-    if (result != ESP_OK) return result;
-    const auto &captured = resolution[sensor->status.framesize];
-    ESP_LOGI("camera", "Capture mode: %ux%u JPEG, %s", unsigned(captured.width), unsigned(captured.height),
-             idle ? "default capture" : "selected resolution");
-    diagnostic_eventf("info", "Capture mode: %ux%u JPEG, %s", unsigned(captured.width), unsigned(captured.height),
-                      idle ? "default capture" : "selected resolution");
-    return ESP_OK;
+bool camera_capture_dimensions(int &width, int &height) {
+    if (!sensor_ready) return false;
+    const auto &size = resolution[sensor->status.framesize];
+    width = size.width;
+    height = size.height;
+    return true;
 }
 
 esp_err_t camera_recover(bool power_cycle) {
@@ -590,7 +533,8 @@ cJSON *camera_command(const cJSON *request) {
             value->valuedouble != std::floor(value->valuedouble) ||
             !valid_resolution(value->valueint)) {
             error = "Unsupported camera resolution";
-        } else if (motion_idle || set_resolution(static_cast<framesize_t>(value->valueint))) {
+        } else if (sensor->status.framesize == value->valueint ||
+                   set_resolution(static_cast<framesize_t>(value->valueint))) {
             configured_resolution = static_cast<framesize_t>(value->valueint);
             return camera_settings();
         } else error = "Sensor rejected resolution";

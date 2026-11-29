@@ -583,6 +583,7 @@ with sync_playwright() as p:
         expect(panel.get_by_label('Pre-record', exact=True)).to_have_count(0)
         expect(panel.get_by_label('Record to SD card', exact=True)).to_have_count(0)
         page.evaluate('motionHarness.status()')
+        expect(panel.get_by_text('Analysis 80 × 60 px', exact=True)).to_be_visible()
         expect(panel.get_by_text('Motion detected', exact=True)).to_be_visible()
         expect(panel.get_by_text('Recording 0:12', exact=True)).to_have_count(0)
         page.get_by_role('tab', name='SD card recording', exact=True).click()

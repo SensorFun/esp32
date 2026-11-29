@@ -80,6 +80,8 @@ int64_t job_time = 0;  // Capture time of the frame in job.
 // Frames are not analysed this long after the sensor restarts.
 constexpr int64_t kSettleUs = 1000000;
 int64_t seen_restart = 0;  // Worker only.
+constexpr int64_t kStreamingAnalysisIntervalUs = 125000;  // Reserve camera time for live video.
+int64_t last_analysis_job = 0;  // Worker only.
 // Average JPEG size at the current stream resolution, measured by the worker.
 std::atomic<uint32_t> frame_dimensions{0};  // dimensions: width << 16 | height
 // Results, guarded by lock.
@@ -251,20 +253,14 @@ cJSON *save(const MotionSettings &next) {
 // feeds) runs while the task waits for each frame.
 void cooperate() { taskYIELD(); }
 
-// QQVGA decodes directly to luma and never touches the scaler. The luma
-// frames stay in internal RAM. On the original ESP32, Wi-Fi and TLS need the
-// rest of internal RAM, so the decoder's 10 KiB workspace and the scaler's
-// row sums go to PSRAM.
-uint8_t flow_frames[2][motion::kMaxPixels];
+// A full-size sensor can produce two 48 KiB luma buffers at 1/8 scale.
+// Keep those in PSRAM so Wi-Fi, TLS and camera DMA have internal memory.
+EXT_RAM_BSS_ATTR uint8_t flow_frames[2][motion::kMaxPixels];
 #if CONFIG_IDF_TARGET_ESP32
 EXT_RAM_BSS_ATTR
 #endif
 motion::JpegWorkspace jpeg_workspace;
-#if CONFIG_IDF_TARGET_ESP32
-EXT_RAM_BSS_ATTR
-#endif
-motion::GrayScaler jpeg_scaler;
-motion::Detector detector(flow_frames[0], flow_frames[1], jpeg_scaler, jpeg_workspace);
+motion::Detector detector(flow_frames[0], flow_frames[1], jpeg_workspace);
 uint32_t seen_generation = UINT32_MAX;
 int64_t previous = 0;
 
@@ -331,7 +327,7 @@ void motion_start() {
     recorder_start();
     // The stack lives in PSRAM so internal RAM can hold the detection buffers;
     // this task never writes flash, which a PSRAM stack would not survive.
-    // Analysis has no rate cap: each finished frame admits the next one. It
+    // Without a live stream, each finished analysis admits the next frame. It
     // runs on CPU0 at priority 1: the peer worker, camera task and camera
     // interrupt own CPU1, and Wi-Fi and lwIP on CPU0 preempt it. Measured on the
     // ESP32-CAM streaming 1600 x 1200: sharing CPU1 with the worker cut the
@@ -343,15 +339,19 @@ void motion_start() {
 
 MotionSettings motion_settings() { Lock guard; return settings; }
 
-bool motion_frame_due() {
+static bool analysis_due(int64_t now, bool streaming) {
+    return !busy && (!streaming || now - last_analysis_job >= kStreamingAnalysisIntervalUs);
+}
+
+bool motion_frame_due(bool streaming) {
     if (media_paused) return false;
     const int64_t now = esp_timer_get_time();
     MotionSettings s = motion_settings();
     if (!s.enabled) return false;
-    return !busy || recorder_frame_due(s, now);
+    return analysis_due(now, streaming) || recorder_frame_due(s, now);
 }
 
-void motion_feed(const camera_fb_t *frame) {
+void motion_feed(const camera_fb_t *frame, bool streaming) {
     if (media_paused) return;
     if (!frame || frame->format != PIXFORMAT_JPEG) return;
     const uint32_t dimensions = uint32_t(frame->width) << 16 | uint32_t(frame->height);
@@ -374,9 +374,8 @@ void motion_feed(const camera_fb_t *frame) {
     const bool settling = now - restarted < kSettleUs;
     ++offered; offered_bytes += frame->len;
     if (busy) ++skipped_busy;
-    // Every frame goes to the motion task, including small motion-idle ones
-    // (a few KB to copy), so the worker can grab the next frame meanwhile.
-    if (!busy && !settling) {
+    // The worker copies a JPEG only when the analysis task can use it.
+    if (!settling && analysis_due(now, streaming)) {
         if (frame->len > job_capacity) {
             heap_caps_free(job);
             job = static_cast<uint8_t *>(heap_caps_malloc(frame->len, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -386,12 +385,13 @@ void motion_feed(const camera_fb_t *frame) {
             memcpy(job, frame->buf, frame->len);
             job_length = frame->len;
             job_time = now;
+            last_analysis_job = now;
             busy = true;
             ++accepted;
             xTaskNotifyGive(task);
         }
     }
-    // Takes frames only while a confirmed event is recorded (never motion-idle ones).
+    // Motion recording can take frames independently of the analysis cadence.
     recorder_feed(frame, s);
 }
 
@@ -420,9 +420,10 @@ cJSON *motion_status(bool include_overlay) {
         cJSON_AddNumberToObject(status, "area", std::round(double(area) * 10) / 10);
         cJSON_AddNumberToObject(status, "speed", std::round(double(speed) * 10) / 10);
         cJSON_AddNumberToObject(status, "fps", std::round(double(rate) * 10) / 10);
-        if (const uint32_t dimensions = suspended ? 0 : frame_dimensions.load()) {
+        int capture_width, capture_height;
+        if (!suspended && camera_capture_dimensions(capture_width, capture_height)) {
             int width, height;
-            motion::analysis_size(int(dimensions >> 16), int(dimensions & 0xffff), width, height);
+            motion::analysis_size(capture_width, capture_height, width, height);
             cJSON_AddNumberToObject(status, "analysis_width", width);
             cJSON_AddNumberToObject(status, "analysis_height", height);
         }

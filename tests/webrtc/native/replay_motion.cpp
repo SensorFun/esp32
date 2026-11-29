@@ -24,8 +24,8 @@ int main(int argc, char **argv) {
     }
 
     std::array<uint8_t, motion::kMaxPixels> previous{}, current{};
-    motion::JpegScratch scratch;
-    motion::Detector detector(previous.data(), current.data(), scratch);
+    motion::JpegWorkspace workspace;
+    motion::Detector detector(previous.data(), current.data(), workspace);
     motion::Activity activity;
     std::vector<uint8_t> jpeg;
     int64_t captured, busy_until = 0, prior = -1;
@@ -37,7 +37,7 @@ int main(int argc, char **argv) {
         prior = captured;
         jpeg.resize(size);
         if (!std::cin.read(reinterpret_cast<char *>(jpeg.data()), size)) return 2;
-        // Like the firmware: no rate cap, each finished analysis takes the next frame.
+        // As in firmware with the preview off, each finished analysis takes the next frame.
         if (!settings.enabled || captured < busy_until) continue;
         busy_until = captured + work_us;
         const auto result = detector.analyze(jpeg.data(), jpeg.size(), captured, settings);

@@ -15,7 +15,7 @@
 
 using namespace motion;
 
-// Most checks run at 160x120, the largest analysis size.
+// Most optical flow checks use a 160x120 analysis image.
 static int kWidth = 160, kHeight = 120;
 
 static float scene(float x, float y) {
@@ -115,7 +115,7 @@ int main(int argc, char **argv) {
     }
     GrayScaler oversized;
     printf("{\"check\":\"scaler\",\"compared\":%d,\"mismatched\":%d,\"oversized\":%s}\n", compared, mismatched,
-           oversized.begin(GrayScaler::kMaxSource + 1, 240, 160, 120, gray.data()) || oversized.begin(320, 240, 200, 150, gray.data()) ? "true" : "false");
+           oversized.begin(GrayScaler::kMaxSource + 1, 240, 160, 120, gray.data()) || oversized.begin(320, 240, 260, 200, gray.data()) ? "true" : "false");
 
     // Keep low resolution until confirmation, then retain full resolution
     // through the post-trigger interval, even after moving goes false.
@@ -147,8 +147,9 @@ int main(int argc, char **argv) {
     assert(!jpeg_matches_capture_size(qqvga, sizeof(qqvga), 1600, 1200));
     assert(!jpeg_matches_capture_size(qqvga, sizeof(qqvga) - 1, 160, 120));
 
-    // Analysis size for each camera resolution: fixed motion grid.
-    const int cameras[][2] = {{160, 120}, {320, 240}, {640, 480}, {800, 600}, {1280, 720}, {1280, 1024}, {1600, 1200}, {2048, 1536}};
+    // Analysis size at 1/8 scale for landscape, square, and portrait capture.
+    const int cameras[][2] = {{160, 120}, {320, 240}, {640, 480}, {800, 600}, {1280, 720},
+                              {1280, 1024}, {1600, 1200}, {2048, 1536}, {320, 320}, {864, 1536}};
     printf("{\"check\":\"analysis_size\",\"sizes\":[");
     for (size_t i = 0; i < sizeof(cameras) / sizeof(cameras[0]); ++i) {
         int w, h;

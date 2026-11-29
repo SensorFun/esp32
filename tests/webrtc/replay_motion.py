@@ -146,8 +146,6 @@ def main():
     try:
         files = args.clips or [DEFAULT_CLIP]
         original = {"name": "original", "expect_motion": True}
-        if files == [DEFAULT_CLIP]:
-            original["expect_analysis_size"] = [160, 120]
         matrix = json.loads(args.matrix.read_text()) if args.matrix else {
             "profiles": {"firmware-defaults-enabled": {}},
             "scenarios": [original],

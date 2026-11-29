@@ -13,12 +13,7 @@ bool camera_capture_idle(bool idle);
 cJSON *camera_settings();
 cJSON *camera_command(const cJSON *request);
 
-// idle: nothing needs the selected resolution, so capture the 160x120
-// default. Call without an outstanding framebuffer when
-// camera_capture_change_needed(idle). Keeps the user's selected size.
-esp_err_t camera_select_motion_idle(bool idle);
-bool camera_capture_change_needed(bool idle);
-bool camera_is_motion_idle();
+bool camera_capture_dimensions(int &width, int &height);
 // When the sensor last restarted or changed capture size (esp_timer us). Auto
 // exposure and white balance take about a second to settle after that.
 int64_t camera_restarted_at();

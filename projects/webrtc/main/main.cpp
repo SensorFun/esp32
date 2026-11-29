@@ -663,31 +663,15 @@ void worker(common::Application &app) {
     auto *packet = static_cast<uint8_t *>(heap_caps_malloc(CHUNK + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     configASSERT(packet);
     motion::CaptureProfile motion_capture;
-    const auto select_capture = [&](bool live, bool paused, ManualRecording manual) {
+    const auto capture_active = [&](bool paused, ManualRecording manual) {
         const motion::Activity event = motion_activity();
         const MotionSettings motion = motion_settings();
+        const bool ready = camera_ready && !paused && !capture_fault;
         const bool triggered = motion_capture.update(esp_timer_get_time(), motion, event,
-                                                       !paused && !capture_fault && recorder_available() &&
+                                                       ready && recorder_available() &&
                                                        manual == ManualRecording::idle);
-        if (!camera_ready || paused || capture_fault) {
-            recorder_set_motion_capture(false);
-            return false;
-        }
-        // The camera captures 160x120 by default, whether or not detection is
-        // on (its checkbox only runs the algorithm). Only live video and SD
-        // recording use the selected resolution.
-        const bool idle = !live && !triggered && manual == ManualRecording::idle;
-        if (camera_capture_change_needed(idle) && fb) {
-            camera_frame_return(fb);
-            fb = nullptr;
-        }
-        const esp_err_t switched = camera_select_motion_idle(idle);
-        recorder_set_motion_capture(switched == ESP_OK && triggered);
-        if (switched != ESP_OK) {
-            camera_failed(switched, "Camera capture mode change");
-            return false;
-        }
-        return true;
+        recorder_set_motion_capture(triggered);
+        return ready;
     };
     // Frames captured before a size change are dropped. A size whose JPEG
     // never matches the driver's table would drop every frame and end in
@@ -741,11 +725,11 @@ void worker(common::Application &app) {
             const auto manual = recorder_manual_state();
             const bool recording = manual == ManualRecording::active;
             const bool motion_enabled = camera_ready && manual == ManualRecording::idle && motion_settings().enabled;
-            if (select_capture(false, false, manual) && camera_capture_idle(!motion_enabled && !recording) &&
-                (recorder_manual_frame_due() || (motion_enabled && motion_frame_due()))) {
+            if (capture_active(false, manual) && camera_capture_idle(!motion_enabled && !recording) &&
+                (recorder_manual_frame_due() || (motion_enabled && motion_frame_due(false)))) {
                 if (camera_fb_t *frame = get_frame()) {
                     frame_ok();
-                    if (recording) recorder_manual_feed(frame); else motion_feed(frame);
+                    if (recording) recorder_manual_feed(frame); else motion_feed(frame, false);
                     camera_frame_return(frame);
                 }
             }
@@ -940,7 +924,7 @@ void worker(common::Application &app) {
             const bool recording = manual == ManualRecording::active;
             if (fb && (!viewer || !images_enabled)) { camera_frame_return(fb); fb = nullptr; }
             const bool live = viewer && images_enabled;
-            const bool capture_ready = select_capture(live, media_paused, manual) &&
+            const bool capture_ready = capture_active(media_paused, manual) &&
                                        camera_capture_idle(!live && !motion_enabled && !recording);
             if (!images_enabled && !motion_enabled && !recording) capture_stalled_since = 0;
             const bool bulk_traffic = viewer && (images_enabled || downloading);
@@ -1046,13 +1030,13 @@ void worker(common::Application &app) {
             // Likewise for motion analysis and triggered recording: a large
             // frame can take a slow link several hundred ms to send, which would
             // otherwise cap both at the stream's frame rate.
-            if (fb && capture_ready && motion_enabled && motion_frame_due() && camera_frame_ready()) {
+            if (fb && capture_ready && motion_enabled && motion_frame_due(live) && camera_frame_ready()) {
                 if (camera_fb_t *motion_frame = get_frame(streaming)) {
-                    motion_feed(motion_frame);
+                    motion_feed(motion_frame, live);
                     camera_frame_return(motion_frame);
                 }
             }
-            const bool capture_requested = capture_ready && (streaming || manual_due || (motion_enabled && motion_frame_due()));
+            const bool capture_requested = capture_ready && (streaming || manual_due || (motion_enabled && motion_frame_due(live)));
             // With no stream, detection or recording, the driver still captures
             // and overwrites its buffers. Take and return each ready frame,
             // never waiting, so the viewer's FPS still shows the sensor's rate.
@@ -1078,7 +1062,7 @@ void worker(common::Application &app) {
                     capture_stalled_since = 0;
                     frame_ok();
                     if (recording) recorder_manual_feed(fb);
-                    else if (manual == ManualRecording::idle) motion_feed(fb);
+                    else if (manual == ManualRecording::idle) motion_feed(fb, live);
                 }
                 else if (!capture_stalled_since) capture_stalled_since = esp_timer_get_time();
                 else if (esp_timer_get_time() - capture_stalled_since >= 8000000) {

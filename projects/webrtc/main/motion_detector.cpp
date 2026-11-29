@@ -8,10 +8,9 @@ namespace {
 struct Decode {
     const uint8_t *jpeg;
     size_t size;
-    GrayScaler &scaler;
+    uint8_t *gray;
     size_t offset = 0;
     int width = 0, height = 0;
-    uint8_t *direct = nullptr;
 };
 
 size_t input(JDEC *decoder, uint8_t *buffer, size_t bytes) {
@@ -30,9 +29,8 @@ int output(JDEC *decoder, void *pixels, JRECT *rect) {
     // The decoder emits luma only (motion_jpeg.h).
     const auto *gray = static_cast<const uint8_t *>(pixels);
     const int stride = rect->right - rect->left + 1;
-    if (!source.direct) return source.scaler.add(gray, rect->left, rect->top, right, bottom, stride, 1);
     for (int y = rect->top; y <= bottom; ++y)
-        std::memcpy(source.direct + y * source.width + rect->left, gray + (y - rect->top) * stride, size_t(right - rect->left + 1));
+        std::memcpy(source.gray + y * source.width + rect->left, gray + (y - rect->top) * stride, size_t(right - rect->left + 1));
     return 1;
 }
 }  // namespace
@@ -45,24 +43,17 @@ void Detector::reset() {
 FrameResult Detector::analyze(const uint8_t *jpeg, size_t size, int64_t captured,
                               const MotionSettings &s, Cooperate cooperate) {
     if (!s.enabled || s.method != 0) return FrameResult::invalid;
-    Decode source{jpeg, size, scaler_};
+    Decode source{jpeg, size, flow_.frame()};
     JDEC decoder{};
     if (jd_prepare(&decoder, input, workspace_.bytes, sizeof(workspace_.bytes), &source) != JDR_OK)
         return FrameResult::invalid;
     analysis_size(decoder.width, decoder.height, analysis_width, analysis_height);
-    int scale = 0;
-    while (scale < kMaxJpegScale &&
-           ((decoder.width >> (scale + 1)) >= analysis_width && (decoder.height >> (scale + 1)) >= analysis_height))
-        ++scale;
-    while (scale < kMaxJpegScale &&
-           std::max(decoder.width >> scale, decoder.height >> scale) > GrayScaler::kMaxSource)
-        ++scale;
-    source.width = std::max(1, decoder.width >> scale);
-    source.height = std::max(1, decoder.height >> scale);
-    if (source.width == analysis_width && source.height == analysis_height) source.direct = flow_.frame();
-    else if (!scaler_.begin(source.width, source.height, analysis_width, analysis_height, flow_.frame()))
+    if (analysis_width > GrayScaler::kMaxSource || analysis_height > GrayScaler::kMaxSource ||
+        analysis_width * analysis_height > kMaxPixels)
         return FrameResult::invalid;
-    if (jd_decomp(&decoder, output, scale) != JDR_OK || (!source.direct && !scaler_.finish()))
+    source.width = analysis_width;
+    source.height = analysis_height;
+    if (jd_decomp(&decoder, output, kAnalysisScale) != JDR_OK)
         return FrameResult::invalid;
     if (decoder.width != width_ || decoder.height != height_) {
         reset();

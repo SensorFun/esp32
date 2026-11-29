@@ -34,11 +34,6 @@ struct Activity {
 // leaves room for 4:2:0 and larger tables.
 struct JpegWorkspace { alignas(void *) uint8_t bytes[10240]; };
 
-struct JpegScratch {
-    GrayScaler scaler;
-    JpegWorkspace workspace;
-};
-
 // A cell must shift at least this many analysis pixels between frames to move,
 // whatever the minimum speed. Measured on a still scene with the ESP32-CAM:
 // 0.6 px per frame left 0-0.3% of cells moving, 0.4 px left 3%.
@@ -48,10 +43,8 @@ enum class FrameResult { invalid, priming, analyzed };
 
 class Detector {
 public:
-    Detector(uint8_t *previous, uint8_t *current, JpegScratch &scratch)
-        : Detector(previous, current, scratch.scaler, scratch.workspace) {}
-    Detector(uint8_t *previous, uint8_t *current, GrayScaler &scaler, JpegWorkspace &workspace)
-        : flow_(previous, current), scaler_(scaler), workspace_(workspace) {}
+    Detector(uint8_t *previous, uint8_t *current, JpegWorkspace &workspace)
+        : flow_(previous, current), workspace_(workspace) {}
     void reset();
     FrameResult analyze(const uint8_t *jpeg, size_t size, int64_t captured,
                         const MotionSettings &s, Cooperate cooperate = nullptr);
@@ -60,7 +53,6 @@ public:
     int analysis_width = 0, analysis_height = 0;
 private:
     OpticalFlow flow_;
-    GrayScaler &scaler_;
     JpegWorkspace &workspace_;
     int width_ = 0, height_ = 0;
     int64_t previous_time_ = 0;

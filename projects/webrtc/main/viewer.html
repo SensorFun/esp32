@@ -58,8 +58,6 @@ async function createProof(challenge,offer,answer){
 function verified(signature){if(expected?.length!==32)return false;try{const actual=unhex(signature,32);let diff=0;actual.forEach((byte,index)=>{diff|=byte^expected[index];});return diff===0;}catch{return false;}}
 function showFps(value){$('fps').textContent=(Number.isFinite(value)?value:0).toFixed(1)+' FPS';}
 function resetFps(){showFps(0);}
-// With image streaming off, a blank canvas in the picture's aspect ratio holds the motion overlay.
-function fitBlank(s){if(s.analysis_width>0&&s.analysis_height>0){const height=Math.round(640*s.analysis_height/s.analysis_width);if($('blank').height!==height)$('blank').height=height;}}
 function status(text){$('status').textContent=text;$('logs-panel').recordBrowser?.(text);}
 const motionViews=()=>[$('motion-panel'),$('recording-panel'),$('recordings'),$('overlay'),$('logs-panel')];
 Promise.all(['sensorfan-camera-settings','sensorfan-motion-settings','sensorfan-recordings','sensorfan-motion-overlay','sensorfan-camera-logs'].map(name=>customElements.whenDefined(name))).then(()=>{$('connect').disabled=false;});
@@ -115,7 +113,7 @@ async function authenticate(data,current){
  }catch(error){if(current===run){await stop();status(error.message);}}
 }
 function message(event){
- if(typeof event.data==='string'){let data;try{data=JSON.parse(event.data);}catch{status('Invalid camera response');return;}if(!authed){authenticate(data,run);return;}if(data.type==='motion_status'){showFps(data.capture_fps);fitBlank(data);}settings(data);for(const view of motionViews())view.handle(data);return;}
+ if(typeof event.data==='string'){let data;try{data=JSON.parse(event.data);}catch{status('Invalid camera response');return;}if(!authed){authenticate(data,run);return;}if(data.type==='motion_status')showFps(data.capture_fps);settings(data);for(const view of motionViews())view.handle(data);return;}
  if(!authed)return;
  if(!(event.data instanceof ArrayBuffer)||event.data.byteLength<16||$('recordings').binary(event.data))return;
  const view=new DataView(event.data);if(imagesDisabled||view.getUint32(0,true)!==0x4745504a)return;

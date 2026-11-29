@@ -105,12 +105,8 @@ Track track(const Image &prev, const Image &cur, int x0, int y0, int x1, int y1,
 }  // namespace
 
 void analysis_size(int width, int height, int &out_width, int &out_height) {
-    width = std::max(1, width); height = std::max(1, height);
-    // Fit inside 160 x 120 keeping the aspect ratio, so speeds and cells mean
-    // the same horizontally and vertically. Every 4:3 size gives 160 x 120.
-    if (width <= 160 && height <= 120) { out_width = width; out_height = height; }
-    else if (width * 120 >= height * 160) { out_width = 160; out_height = std::max(1, height * 160 / width); }
-    else { out_height = 120; out_width = std::max(1, width * 120 / height); }
+    out_width = std::max(1, width >> kAnalysisScale);
+    out_height = std::max(1, height >> kAnalysisScale);
 }
 
 void rgb888_to_gray(const uint8_t *rgb, int width, int height, uint8_t *gray, int out_width, int out_height,

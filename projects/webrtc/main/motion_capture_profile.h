@@ -5,7 +5,7 @@
 
 namespace motion {
 
-// A confirmed event keeps the sensor at the recording size through post-roll.
+// A confirmed event keeps motion recording active through post-roll.
 // The write queue is fed only after confirmation, including during live video.
 class CaptureProfile {
 public:

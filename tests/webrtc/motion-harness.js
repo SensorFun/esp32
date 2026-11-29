@@ -101,7 +101,7 @@
       for (let row = 6; row < 9; row++) for (let col = 8; col < 12; col++) bits[row * 20 + col] = 1;
       let grid = '';
       for (let i = 0; i < 300; i += 4) grid += ((bits[i] << 3) | (bits[i + 1] << 2) | (bits[i + 2] << 1) | bits[i + 3]).toString(16);
-      deliver({ type: 'motion_status', enabled: true, method: 'optical_flow', motion: true, area: 4, speed: 6, fps: 5, cols: 20, rows: 15, grid, recording: true, clip: '20261115/142301.AVI', clip_seconds: 12, clip_frames: 120, sd, clock: true, ...extra });
+      deliver({ type: 'motion_status', enabled: true, method: 'optical_flow', motion: true, area: 4, speed: 6, fps: 5, analysis_width: 80, analysis_height: 60, cols: 20, rows: 15, grid, recording: true, clip: '20261115/142301.AVI', clip_seconds: 12, clip_frames: 120, sd, clock: true, ...extra });
     },
   };
 })();

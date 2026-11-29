@@ -9,10 +9,9 @@
 
 namespace motion {
 
-// Detection uses up to 160 × 120 luma pixels, regardless of capture size,
-// keeping the camera's aspect ratio (160 × 90 at 16:9).
-constexpr int kMaxJpegScale = 3;       // Decoder supports up to 1/8 scale.
-constexpr int kMaxPixels = 160 * 120;  // Frame buffer capacity.
+// A 1/8-scale luma decode of the largest supported sensor mode (2048 × 1536).
+constexpr int kAnalysisScale = 3;
+constexpr int kMaxPixels = (2048 >> kAnalysisScale) * (1536 >> kAnalysisScale);
 
 // Analysis size for a camera image of width x height.
 void analysis_size(int width, int height, int &out_width, int &out_height);

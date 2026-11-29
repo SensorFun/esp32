@@ -9,9 +9,9 @@
 // Loads saved settings and starts the detection and recorder tasks.
 void motion_start();
 // Whether the worker should capture a frame now even without a viewer.
-bool motion_frame_due();
+bool motion_frame_due(bool streaming);
 // Called by the worker with every captured JPEG frame; copies what it needs.
-void motion_feed(const camera_fb_t *frame);
+void motion_feed(const camera_fb_t *frame, bool streaming);
 // Handles motion_* and recording list/delete commands; nullptr for other ops.
 cJSON *motion_command(const cJSON *request);
 cJSON *motion_status(bool include_overlay);
