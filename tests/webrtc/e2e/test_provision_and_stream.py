@@ -263,7 +263,10 @@ def test_provision_and_stream(board, board_credentials, tmp_path, request):
     run([sys.executable, 'tools/flash.py', 'project=webrtc', f'device={device}', f'port={port}'], stage='Firmware flash')
 
     print('Resetting any previous provisioning…', flush=True)
+    # wifi-reset also erases saved camera and motion settings, so every run
+    # starts from defaults.
     reset_to_setup(port)
+    local_url = None
     http_server = None
     console = None
     diagnostics = deque(maxlen=50)
@@ -326,6 +329,20 @@ def test_provision_and_stream(board, board_credentials, tmp_path, request):
                 if value:
                     line = line.replace(value, '<redacted>')
             print(' ', line, flush=True)
+        if local_url:
+            # A failed run must not leave its test settings saved on the board.
+            stop.set()
+            if reader:
+                reader.join(timeout=2)
+            if console:
+                console.close()
+            print('Restoring default camera settings after the failure…', flush=True)
+            try:
+                subprocess.run([sys.executable, 'tests/webrtc/manual/check_camera_settings.py', '--url', local_url,
+                                '--browser', board['browser'], '--reset-defaults', '--password-stdin'],
+                               cwd=ROOT, input=camera_password + '\n', text=True, timeout=120, check=True)
+            except (subprocess.SubprocessError, OSError) as error:
+                print(f'WARNING: could not restore default camera settings: {error}', flush=True)
         raise
     finally:
         stop.set()

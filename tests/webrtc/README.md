@@ -34,7 +34,10 @@ for the GC0308), local camera password checks (plain
 HTTP closed; no frames or settings without authentication; wrong password
 rejected), three HTTPS reboot/reconnect cycles, and one camera-settings save
 and reboot check followed by Reset to Default and Save. Operations
-on an individual board remain sequential. A failure on one board does not cancel
+on an individual board remain sequential. Each board leaves with default settings:
+a passing run ends with Reset to Default and Save, a run that fails after provisioning
+selects them again before it reports, and every run starts with `wifi-reset`, which
+also erases saved camera and motion settings. A failure on one board does not cancel
 the other board; the launcher exits unsuccessfully if any board fails.
 Each run prints the path to its full log and JUnit report under ignored
 `build/board-tests/`. Failure summaries name the failed stage; the log retains

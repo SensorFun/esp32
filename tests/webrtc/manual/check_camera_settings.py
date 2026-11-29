@@ -20,11 +20,15 @@ parser.add_argument('--port')
 parser.add_argument('--browser', help='Chromium executable; otherwise use Playwright Chromium')
 parser.add_argument('--snapshot', type=Path)
 parser.add_argument('--capture', action='store_true')
+parser.add_argument('--reset-defaults', action='store_true',
+                    help='Only select Reset to Default and Save (cleanup after a failed run)')
 add_password_argument(parser)
 args = parser.parse_args()
 if args.capture and args.snapshot is None:
     parser.error('--capture requires --snapshot')
-if not args.capture and not args.port:
+if args.capture and args.reset_defaults:
+    parser.error('--capture and --reset-defaults are exclusive')
+if not args.capture and not args.reset_defaults and not args.port:
     parser.error('The persistence check requires --port')
 if args.snapshot and not args.capture:
     parser.error('--snapshot is only used with --capture')
@@ -128,7 +132,12 @@ with sync_playwright() as p, ExitStack() as serial_handles:
     page = connect()
     metadata = page.evaluate('window.snapshot')
     defaults = values(metadata)
-    if args.capture:
+    if args.reset_defaults:
+        click_settings(page, 'Reset to Default', 'reset')
+        click_settings(page, 'Save', 'saved')
+        close(page)
+        print('Camera settings reset to defaults and saved', flush=True)
+    elif args.capture:
         args.snapshot.parent.mkdir(parents=True, exist_ok=True)
         args.snapshot.write_text(json.dumps(defaults))
         args.snapshot.chmod(0o600)
