@@ -718,7 +718,19 @@ with sync_playwright() as p:
         expect(recordings.locator('.clip-bar')).to_have_count(0)
         expect(overlay).not_to_have_attribute('hidden', re.compile('.*'))
         page.wait_for_function("()=>!document.querySelector('[data-testid=remote-image], #preview').hasAttribute('src')")
-        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_playback').at(-1).active") is False
+        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is False
+        # Leaving the SD card tab closes a playing clip and ends play mode, so the live stream resumes.
+        page.evaluate("document.querySelector('sensorfan-recordings').playAt('20261115/101503.AVI')")
+        expect(recordings.locator('.clip-bar')).to_have_count(1)
+        page.wait_for_function("()=>document.querySelector('[data-testid=remote-image], #preview').hasAttribute('src')")
+        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is True
+        page.get_by_role('tab', name='Motion detection', exact=True).click()
+        page.wait_for_function("()=>!document.querySelector('[data-testid=remote-image], #preview').hasAttribute('src')")
+        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is False
+        assert page.evaluate("document.querySelector('sensorfan-recordings').player") is None
+        page.get_by_role('tab', name='SD card recording', exact=True).click()
+        expect(recordings.locator('.clip-bar')).to_have_count(0)
+        expect(overlay).not_to_have_attribute('hidden', re.compile('.*'))
         # Another date: its own timeline and clips.
         tabs.nth(1).click()
         expect(tabs.nth(1)).to_have_attribute('aria-selected', 'true')

@@ -372,6 +372,7 @@ function defineElements() {
     constructor() {
       super(); this.attachShadow({ mode: 'open' });
       this.list = null; this.transfer = null; this.cache = null; this.player = null; this.selected = null;
+      this.playMode = false;
       this.recording = false; this.formatting = false; this.manual = null; this.manualPending = false; this.manualError = '';
       this.clearIndex();
     }
@@ -383,9 +384,34 @@ function defineElements() {
       this.day = null; this.active = ''; this.live = null; this.view = null; this.zoom = 1; this.center = null;
     }
     onVisibilityChange = () => { void this.keepScreenAwake(); };
-    connectedCallback() { document.addEventListener('visibilitychange', this.onVisibilityChange); }
+    // Play mode stops the camera's capture (live images, motion detection and
+    // recording) while a clip is open here. Only the visible SD card tab can
+    // hold it: leaving the tab, disconnecting or closing the page ends it.
+    // The camera also ends it when the viewer disconnects or goes silent.
+    setPlayMode(active) {
+      if (active && this.closest('[role=tabpanel]')?.hidden) return;
+      if (active === this.playMode) return;
+      this.playMode = active;
+      command(this, { op: 'play_mode', active });
+    }
+    onPageHide = () => { if (this.playMode) this.closeClip(); };
+    // Leaving the SD card tab closes the open clip, so the live stream resumes.
+    // Downloads being saved continue.
+    onTabChange = () => {
+      if (!this.closest('[role=tabpanel]')?.hidden || (!this.selected && !this.player)) return;
+      this.closeClip();
+      if (this.list && !this.dialogOpen()) this.render();
+    };
+    connectedCallback() {
+      document.addEventListener('visibilitychange', this.onVisibilityChange);
+      window.addEventListener('pagehide', this.onPageHide);
+      this.tabs = this.closest('sensorfan-camera-tabs');
+      this.tabs?.addEventListener('camera-tab-change', this.onTabChange);
+    }
     disconnectedCallback() {
       document.removeEventListener('visibilitychange', this.onVisibilityChange);
+      window.removeEventListener('pagehide', this.onPageHide);
+      this.tabs?.removeEventListener('camera-tab-change', this.onTabChange);
       if (this.transfer) command(this, { op: 'recording_cancel' });
       this.finishTransfer();
       this.stopPlayer();
@@ -412,6 +438,7 @@ function defineElements() {
     reset() {
       this.stopPlayer();
       this.finishTransfer();
+      this.playMode = false;  // The camera ends play mode when the viewer disconnects.
       this.list = null; this.cache = null; this.selected = null; this.recording = false; this.formatting = false;
       this.manual = null; this.manualPending = false; this.manualError = '';
       this.clearIndex();
@@ -564,7 +591,7 @@ function defineElements() {
       if (message.error) {
         this.finishTransfer();
         this.stopPlayer();
-        if (transfer.purpose === 'play') command(this, { op: 'recording_playback', active: false });
+        if (transfer.purpose === 'play') this.setPlayMode(false);
         this.render(); this.say(message.error); return;
       }
       if (message.id === undefined) return;
@@ -601,7 +628,7 @@ function defineElements() {
         }
         return;
       }
-      if (purpose === 'play') command(this, { op: 'recording_playback', active: true });
+      if (purpose === 'play') this.setPlayMode(true);
       this.transfer = { name, purpose, seek, id: undefined, size: 0, received: 0, stream: null };
       void this.keepScreenAwake();
       this.render();
@@ -611,7 +638,7 @@ function defineElements() {
       if (!this.transfer) return;
       const { stream, purpose } = this.finishTransfer();
       command(this, { op: 'recording_cancel' });
-      if (purpose === 'play' && !this.player) command(this, { op: 'recording_playback', active: false });
+      if (purpose === 'play' && !this.player) this.setPlayMode(false);
       if (stream && this.player?.stream === stream) this.stopPlayer();
       this.render();
       this.say('Download cancelled.');
@@ -631,7 +658,7 @@ function defineElements() {
       this.player = null;
       this.showOnPreview(null);
       if (url) URL.revokeObjectURL(url);
-      if (releasePause) command(this, { op: 'recording_playback', active: false });
+      if (releasePause) this.setPlayMode(false);
     }
     showOnPreview(url) { this.dispatchEvent(new CustomEvent('recording-frame', { detail: { url }, bubbles: true, composed: true })); }
     select(name) {
@@ -646,7 +673,7 @@ function defineElements() {
       if (transfer?.purpose === 'play' && !transfer.saveWhenDone && transfer.name === this.selected) {
         this.finishTransfer();
         command(this, { op: 'recording_cancel' });
-        if (!this.player && releasePause) command(this, { op: 'recording_playback', active: false });
+        if (!this.player && releasePause) this.setPlayMode(false);
       }
       this.stopPlayer(releasePause);
       this.selected = null;
@@ -671,8 +698,8 @@ function defineElements() {
     // Plays a stream that may still be downloading.
     play(name, stream, seek = 0) {
       this.stopPlayer(false);
-      if (stream.complete && !stream.frames.length) { command(this, { op: 'recording_playback', active: false }); this.say('This clip has no frames.'); return; }
-      command(this, { op: 'recording_playback', active: true });
+      if (stream.complete && !stream.frames.length) { this.setPlayMode(false); this.say('This clip has no frames.'); return; }
+      this.setPlayMode(true);
       this.player = { name, stream, seek, index: 0, shown: -1, playing: true, waiting: false, timer: 0, url: '' };
       this.selected = name;
       this.render();

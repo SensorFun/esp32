@@ -323,6 +323,15 @@ If the reservation fails, the camera logs the failure and can still record.
   clips' details for the open date. Clips are Motion-JPEG AVI files that
   play in VLC and most desktop players. The browser player also plays clips cut short
   by a power loss; data is synced to the card every 3 seconds.
+- **Play mode.** While a clip is open on the SD card recording tab (loading or
+  playing), the viewer sends `play_mode` `active: true` and the camera stops capture
+  completely: no live images, no motion detection and no recording. Closing the clip,
+  leaving the tab, disconnecting or closing the page sends `active: false`, and the
+  camera returns to streaming. The camera also ends play mode itself when the viewer's
+  connection closes or it has heard nothing from the viewer for 30 seconds (it pings
+  every 5), so a browser closed without a goodbye cannot leave capture stopped. A
+  download being saved continues after you leave the tab, and pauses capture until
+  it finishes.
 
 The microSD slot uses SDMMC one-bit mode, with pins from the board header's
 `SD_MMC_*` macros: GPIO 14/15/2 on the AI Thinker ESP32-CAM and GPIO 39/38/40 on the

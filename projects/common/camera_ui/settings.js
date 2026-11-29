@@ -168,11 +168,15 @@ class CameraTabs extends HTMLElement {
       </style><nav role="tablist" aria-label="Camera controls"></nav><slot></slot>`;
       const nav = this.shadowRoot.querySelector('nav');
       if (this.dataset.label) nav.setAttribute('aria-label', this.dataset.label);
-      const select = index => panels.forEach((panel, i) => {
-        panel.hidden = i !== index;
-        nav.children[i].setAttribute('aria-selected', String(i === index));
-        nav.children[i].tabIndex = i === index ? 0 : -1;
-      });
+      const select = index => {
+        panels.forEach((panel, i) => {
+          panel.hidden = i !== index;
+          nav.children[i].setAttribute('aria-selected', String(i === index));
+          nav.children[i].tabIndex = i === index ? 0 : -1;
+        });
+        // Panels' contents listen for this to close what a hidden tab left open.
+        this.dispatchEvent(new CustomEvent('camera-tab-change', { detail: { index } }));
+      };
       panels.forEach((panel, index) => {
         const button = document.createElement('button');
         button.type = 'button'; button.textContent = panel.dataset.label;

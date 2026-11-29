@@ -59,6 +59,10 @@ constexpr int64_t PEER_IDLE_US = 5 * 60 * 1000000LL;
 // a session that has sent nothing for three missed pings; an active viewer is
 // never interrupted.
 constexpr int64_t PEER_TAKEOVER_US = 15 * 1000000LL;
+// Play mode ends when the viewer has sent nothing for this long: a browser
+// that was closed or lost its connection while on the SD card tab must not
+// keep the camera paused until PEER_IDLE_US.
+constexpr int64_t PLAY_MODE_SILENT_US = 30 * 1000000LL;
 // Bulk traffic (video, recording downloads) is not rate limited. Each worker
 // pass sends up to 24 KiB, and a burst ends early when the SCTP send cache or
 // the Wi-Fi TX queue is full, so the loop can service acknowledgements and
@@ -130,7 +134,10 @@ struct Transfer {
     bool active() const { return fd >= 0; }
 } transfer;
 uint32_t transfer_ids = 0;
-bool playback_active = false, media_paused = false;
+// play_mode: the viewer is playing a recorded clip on the SD card tab. It stops
+// capture completely, so live images, motion detection and recording stop too.
+// It ends when the viewer asks, leaves the tab, disconnects, or goes silent.
+bool play_mode = false, media_paused = false;
 // Board restarts for a camera that would not recover. Kept in RTC memory
 // across software resets so a sensor that never returns cannot cause an
 // endless reboot loop; cleared by power-on and by the first good frame.
@@ -147,6 +154,14 @@ void pause_media(bool paused) {
     recorder_pause(paused);
     media_paused = paused;
     diagnostic_event("info", paused ? "Capture, analysis and recording paused for download/playback" : "Download/playback ended; capture, analysis and recording resumed");
+}
+void set_play_mode(bool active, const char *reason) {
+    if (active == play_mode) return;
+    play_mode = active;
+    diagnostic_eventf("info", "Play mode %s: %s", active ? "on" : "off", reason);
+    // Stop speculative capture at once; the worker grabs no frames while paused.
+    if (active) camera_stop_stream_prefetch();
+    pause_media(play_mode || transfer.active());
 }
 
 struct Lock {
@@ -180,7 +195,7 @@ void stop_transfer() {
     }
     transfer.fd = -1;
     transfer.buffered = UINT32_MAX;
-    pause_media(playback_active);
+    pause_media(play_mode);
 }
 void start_transfer(const cJSON *request) {
     stop_transfer();
@@ -192,7 +207,7 @@ void start_transfer(const cJSON *request) {
     uint32_t size = 0;
     const char *error = cJSON_IsString(name) ? recorder_open(name->valuestring, fd, size) : "Missing recording name";
     if (cJSON_IsString(name)) cJSON_AddStringToObject(reply, "name", name->valuestring);
-    if (error) { cJSON_AddStringToObject(reply, "error", error); pause_media(playback_active); }
+    if (error) { cJSON_AddStringToObject(reply, "error", error); pause_media(play_mode); }
     else {
         transfer = {fd, ++transfer_ids, size, 0};
         diagnostic_eventf("info", "Download started: %u bytes", unsigned(size));
@@ -366,7 +381,7 @@ void close_peer() {
     channel_ready = false;
     camera_peer_transport_ready(false);
     if (peer) { esp_peer_close(peer); peer = nullptr; }
-    playback_active = false;
+    set_play_mode(false, "viewer disconnected");
     stop_transfer();
     answer.clear(); replies.clear(); commands.clear(); peer_offer.clear(); peer_auth.clear(); failed = false; remote_peer = false; viewer_left = false;
 }
@@ -865,9 +880,10 @@ void worker(common::Application &app) {
                         // Let the peer loop send the acknowledgement first.
                         reboot_at = esp_timer_get_time() + 500000;
                     }
-                    else if (cJSON_IsString(op) && !strcmp(op->valuestring, "recording_playback")) {
-                        playback_active = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(request, "active"));
-                        pause_media(playback_active || transfer.active());
+                    // recording_playback is the name viewers used before play_mode.
+                    else if (cJSON_IsString(op) && (!strcmp(op->valuestring, "play_mode") || !strcmp(op->valuestring, "recording_playback"))) {
+                        const bool active = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(request, "active"));
+                        set_play_mode(active, active ? "recorded clip opened" : "recorded clip closed");
                     }
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "sd_format")) {
                         stop_transfer();  // Formatting needs every file on the card closed.
@@ -887,6 +903,8 @@ void worker(common::Application &app) {
                 }
             }
             const bool viewer = channel_ready && peer_auth.allowed();
+            if (play_mode && !viewer) set_play_mode(false, "viewer connection closed");
+            else if (play_mode && esp_timer_get_time() - activity > PLAY_MODE_SILENT_US) set_play_mode(false, "viewer stopped responding");
             if (!capture_fault) fault_reported = false;
             else if (viewer && !fault_reported) {
                 cJSON *error = cJSON_CreateObject();
@@ -926,7 +944,7 @@ void worker(common::Application &app) {
             const bool images_enabled = camera_stream_images();
             const bool motion_enabled = manual == ManualRecording::idle && motion_settings().enabled;
             const bool recording = manual == ManualRecording::active;
-            if (fb && (!viewer || !images_enabled)) { camera_frame_return(fb); fb = nullptr; }
+            if (fb && (!viewer || !images_enabled || play_mode)) { camera_frame_return(fb); fb = nullptr; }
             const bool live = viewer && images_enabled;
             const bool capture_ready = capture_active(media_paused, manual) &&
                                        camera_capture_idle(!live && !motion_enabled && !recording);
