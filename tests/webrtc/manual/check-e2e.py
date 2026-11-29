@@ -5,12 +5,13 @@ public IP (see browser_launch.py); --remote-user then also requires
 the video path to use public addresses, as for a viewer on another network.
 """
 import argparse
+from contextlib import suppress
 import getpass
 import ipaddress
 import re
 import sys
 import time
-from playwright.sync_api import sync_playwright, expect
+from playwright.sync_api import Error, sync_playwright, expect
 from browser_launch import open_browser
 from camera_panel import check_settings_panel  # noqa: E402
 # The viewer must report more than five FPS at the camera's default
@@ -19,8 +20,8 @@ from camera_panel import check_settings_panel  # noqa: E402
 DEFAULT_FPS_THRESHOLD = 5.0
 DEFAULT_SIZES = {'ov2640': (640, 480), 'ov3660': (640, 480), 'gc0308': (320, 240)}
 # The first seconds of a stream read low (auto exposure settling, motion
-# analysis starting), and one reading of the once-a-second badge varies by
-# about a frame per second: wait, then average one reading per second.
+# analysis starting). Sample the GUI once per second after settling, and
+# require a new firmware report and delivered frame for each sample.
 PREVIEW_SETTLE_MS = 10000
 FPS_READINGS = 5
 FPS_READING_INTERVAL_MS = 1000
@@ -43,7 +44,7 @@ with sync_playwright() as p:
     page.on('request', lambda request: requests.append(request.url))
     page.on('pageerror', lambda error: print('PAGE ERROR', error))
     page.add_init_script("""const NativePeer=window.RTCPeerConnection;
-window.__exposed=0;window.__sessions=0;window.__commands=[];window.__frameStats={messages:0,bytes:0,frameStarts:0,frameEnds:0};
+window.__exposed=0;window.__sessions=0;window.__commands=[];window.__fpsReports=0;window.__frameStats={messages:0,bytes:0,frameStarts:0,frameEnds:0};
 window.RTCPeerConnection=class extends NativePeer{
   constructor(config){super(config);window.__testPeer=this;window.__sessions++;}
   createDataChannel(...args){const channel=super.createDataChannel(...args),send=channel.send.bind(channel);
@@ -52,7 +53,7 @@ window.RTCPeerConnection=class extends NativePeer{
       if(event.data instanceof ArrayBuffer&&event.data.byteLength>=16){const v=new DataView(event.data),offset=v.getUint32(12,true),total=v.getUint32(8,true);if(!offset)window.__frameStats.frameStarts++;if(offset+event.data.byteLength-16===total)window.__frameStats.frameEnds++;window.__frameStats.last={offset,total};}
     }else{const message=JSON.parse(event.data);
       if(message.type==='settings')window.__exposed++;
-      if(message.type==='motion_status')window.__motionStatus=message;
+      if(message.type==='motion_status'){window.__motionStatus=message;window.__fpsReports++;}
     }});
     channel.send=data=>{const msg=JSON.parse(data);if(['apply','set','reset_defaults'].includes(msg.op)){
       window.__commands.push({op:msg.op,bytes:new TextEncoder().encode(data).length});window.__commands=window.__commands.slice(-10);
@@ -70,9 +71,9 @@ window.RTCPeerConnection=class extends NativePeer{
         page.get_by_role('button', name='Load cameras', exact=True).click()
         expect(page.get_by_role('combobox', name='Camera').locator('option')).not_to_have_count(1, timeout=15000)
         if args.camera: page.get_by_role('combobox', name='Camera').select_option(label=args.camera)
-    page.get_by_label('Camera password', exact=True).fill(password)
-    page.get_by_role('button', name='Connect camera', exact=True).click()
     try:
+        page.get_by_label('Camera password', exact=True).fill(password)
+        page.get_by_role('button', name='Connect camera', exact=True).click()
         # The camera checks the proof; the page drops the typed password at once.
         assert page.get_by_label('Camera password', exact=True).input_value() == '', 'The password stayed in the form'
         assert password not in page.content(), 'The password appears in the page HTML'
@@ -83,7 +84,6 @@ window.RTCPeerConnection=class extends NativePeer{
             if args.reject: assert page.evaluate('window.__sessions') == 0, 'Wrong password reached camera negotiation'
             assert page.evaluate('window.__exposed') == 0, 'Camera sent protected data before authentication'
             print('PASS: unauthenticated commands rejected; no camera data exposed' if args.unauthenticated else 'PASS: wrong password found no camera room; no negotiation or camera data exposed')
-            browser.close()
             sys.exit(0)
         deadline = time.monotonic() + 60
         while time.monotonic() < deadline:
@@ -123,8 +123,12 @@ window.RTCPeerConnection=class extends NativePeer{
         }""", arg=[width, height], timeout=60000)
         page.wait_for_timeout(PREVIEW_SETTLE_MS)
         readings = []
-        for index in range(FPS_READINGS):
-            if index: page.wait_for_timeout(FPS_READING_INTERVAL_MS)
+        for _ in range(FPS_READINGS):
+            reports, frames = page.evaluate('[window.__fpsReports, window.__frameStats.frameEnds]')
+            page.wait_for_timeout(FPS_READING_INTERVAL_MS)
+            page.wait_for_function(
+                "([reports, frames]) => window.__fpsReports > reports && window.__frameStats.frameEnds > frames",
+                arg=[reports, frames], timeout=6000)
             badge = page.get_by_test_id('remote-fps').inner_text().strip()
             reading = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?) FPS', badge)
             assert reading, f'Unexpected viewer FPS badge: {badge!r}'
@@ -181,13 +185,21 @@ window.RTCPeerConnection=class extends NativePeer{
             print('PASS: reconnect with the derived key; the password is not kept in the page')
             page.get_by_role('button', name='Disconnect', exact=True).click()
     except Exception as error:
-        print('STATUS:', page.get_by_test_id('remote-status').inner_text())
-        print('ICE:', page.evaluate("window.__testPeer && ({state:__testPeer.iceConnectionState,relay:__testPeer.localDescription?.sdp.includes('typ relay'),signaling:__testPeer.signalingState})"))
-        print('STREAM:', page.evaluate('({frames:window.__frameStats,settings:document.querySelectorAll(".remote-settings").length})'))
-        print('COMMANDS:', page.evaluate('window.__commands'))
+        with suppress(Error):
+            print('STATUS:', page.get_by_test_id('remote-status').inner_text(timeout=3000))
+            print('ICE:', page.evaluate("window.__testPeer && ({state:__testPeer.iceConnectionState,relay:__testPeer.localDescription?.sdp.includes('typ relay'),signaling:__testPeer.signalingState})"))
+            print('STREAM:', page.evaluate('({frames:window.__frameStats,fpsReports:window.__fpsReports,settings:document.querySelectorAll(".remote-settings").length})'))
+            print('COMMANDS:', page.evaluate('window.__commands'))
         # Playwright includes input values in assertion snapshots, even for
         # password fields. Never emit the raw exception or its traceback.
         print('FAIL:', str(error).replace(password, '<redacted>') if password else str(error))
         sys.exit(1)
     finally:
+        # Keep the page alive until the camera receives the viewer's
+        # disconnect or the viewer's bounded close finishes.
+        with suppress(Error):
+            disconnect = page.get_by_role('button', name='Disconnect', exact=True)
+            if disconnect.is_visible():
+                disconnect.click(timeout=3000)
+            page.wait_for_function("!window.__testPeer || window.__testPeer.connectionState === 'closed'", timeout=3000)
         browser.close()

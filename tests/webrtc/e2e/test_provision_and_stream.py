@@ -32,6 +32,7 @@ import time
 
 import serial
 from playwright.sync_api import expect, sync_playwright
+from conftest_helpers import credential_redactor, expect_wifi_join
 
 ROOT = Path(__file__).resolve().parents[3]
 
@@ -178,12 +179,23 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
             popup.get_by_role('button', name='Close').click()
             expect(popup).to_be_hidden()
 
+        def wait_for_join():
+            try:
+                expect_wifi_join(setup, timeout=60000)
+            except AssertionError:
+                redact = credential_redactor((ssid, wifi_password, camera_password))
+                print('USB Wi-Fi diagnostics:', flush=True)
+                for line in transcript.decode(errors='replace').splitlines():
+                    if 'provisioning:' in line or 'wifi:state:' in line:
+                        print(redact(line), flush=True)
+                raise
+
         open_setup()
         # A failed first join leaves the board waiting for USB, not broadcasting setup Wi-Fi.
         connect('missing-' + secrets.token_hex(8), '', camera_password)
         expect(status).to_contain_text('Could not connect', timeout=60000)
         connect(ssid, wifi_password, camera_password)
-        expect(status).to_have_text('Connected. Your settings are saved.', timeout=195000)
+        wait_for_join()
         link = setup.locator('#local-viewer-link')
         expect(link).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
         advertised = link.get_attribute('href')
@@ -191,12 +203,12 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
         close_setup()
         open_setup()  # The saved camera password is kept; the page no longer asks for it.
         connect(ssid, wifi_password)
-        expect(status).to_have_text('Connected. Your settings are saved.', timeout=60000)
+        wait_for_join()
         close_setup()
         open_setup()
         expect(setup.get_by_role('checkbox', name='Change camera password')).to_be_visible()
         connect(ssid, wifi_password, camera_password)
-        expect(status).to_have_text('Connected. Your settings are saved.', timeout=195000)
+        wait_for_join()
         # The link shown after the last successful setup is the one a user opens.
         expect(link).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
         advertised = link.get_attribute('href')
@@ -250,15 +262,10 @@ def discover(port, lines, camera_id):
     return local[1], console
 
 
-def test_provision_and_stream(board, board_credentials, tmp_path, request):
+def test_provision_and_stream(board, board_credentials, tmp_path):
     device, port = board['device'], board['port']
     wifi_ssid, wifi_password, camera_password = board_credentials
 
-    if request.config.getoption('--firmware-prebuilt'):
-        print('Using the firmware the launcher built', flush=True)
-    else:
-        print('Building firmware…', flush=True)
-        run([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], stage='Firmware build')
     print('Flashing board…', flush=True)
     run([sys.executable, 'tools/flash.py', 'project=webrtc', f'device={device}', f'port={port}'], stage='Firmware flash')
 
@@ -272,6 +279,7 @@ def test_provision_and_stream(board, board_credentials, tmp_path, request):
     diagnostics = deque(maxlen=50)
     stop = Event()
     reader = None
+    settings_check_started = False
     try:
         site_output = tmp_path / 'site-dist'
         print('Building the website against the public signaling server…', flush=True)
@@ -317,6 +325,7 @@ def test_provision_and_stream(board, board_credentials, tmp_path, request):
              '--browser', board['browser'], '--cycles', '3', '--password-stdin'],
             stage='Local HTTPS, camera password and reconnect checks', input=camera_password + '\n', text=True)
         print('Testing one settings save, reboot and reset to defaults…', flush=True)
+        settings_check_started = True
         run([sys.executable, 'tests/webrtc/manual/check_camera_settings.py', '--url', local_url,
              '--port', port, '--browser', board['browser'], '--password-stdin'],
             stage='Settings persistence and defaults', input=camera_password + '\n', text=True)
@@ -329,7 +338,7 @@ def test_provision_and_stream(board, board_credentials, tmp_path, request):
                 if value:
                     line = line.replace(value, '<redacted>')
             print(' ', line, flush=True)
-        if local_url:
+        if settings_check_started:
             # A failed run must not leave its test settings saved on the board.
             stop.set()
             if reader:

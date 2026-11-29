@@ -12,7 +12,9 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 from camera_panel import allowed_values
-from check_local_webrtc import add_password_argument, camera_password, connect_local, reboot_from_diagnostics, wait_js
+from check_local_webrtc import (
+    add_password_argument, camera_password, connect_local, load_local_viewer, reboot_from_diagnostics, wait_js,
+)
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--url', required=True)
@@ -100,8 +102,8 @@ with sync_playwright() as p, ExitStack() as serial_handles:
 
     def connect():
         page = browser.new_page(ignore_https_errors=True, viewport={'width': 375, 'height': 844})
-        page.goto(args.url, wait_until='domcontentloaded')
-        wait_js(page, "!!customElements.get('sensorfan-camera-settings')")
+        load_local_viewer(page, args.url)
+        wait_js(page, "document.querySelector('#connect')?.disabled === false", timeout=15000)
         connect_local(page, password)
         page.evaluate("""() => {
             window.snapshot = null;

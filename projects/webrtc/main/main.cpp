@@ -62,8 +62,10 @@ constexpr int64_t PEER_TAKEOVER_US = 15 * 1000000LL;
 // Bulk traffic (video, recording downloads) is not rate limited. Each worker
 // pass sends up to 24 KiB, and a burst ends early when the SCTP send cache or
 // the Wi-Fi TX queue is full, so the loop can service acknowledgements and
-// control replies before sending more.
+// control replies before sending more. Give the radio time to drain across
+// passes when its TX queue fills, while keeping control traffic eligible.
 constexpr int BULK_CHUNKS_PER_PASS = std::max<int>(1, 24576 / CHUNK);
+constexpr int64_t WIFI_TX_DRAIN_US = 50000;
 // Backpressure seen on bulk sends, for the periodic transport log: a full SCTP
 // send cache, a full Wi-Fi TX queue, and passes where a control reply waited.
 uint32_t full_cache, full_queue, reply_blocked;
@@ -560,6 +562,9 @@ void start_server() {
     cfg.httpd.lru_purge_enable = true;
     cfg.httpd.recv_wait_timeout = 5;
     cfg.httpd.send_wait_timeout = 5;
+    // The HTTPS task handles a new TLS handshake inline. An abandoned
+    // speculative connection must release it quickly for the actual page.
+    cfg.tls_handshake_timeout_ms = 4000;
     cfg.user_cb = [](esp_https_server_user_cb_arg_t *event) {
         if (event->user_cb_state != HTTPD_SSL_USER_CB_SESS_ERROR) return;
         wifi_ap_record_t ap{};
@@ -652,6 +657,7 @@ void worker(common::Application &app) {
     int64_t next_status = 0, reboot_at = 0;
     bool sntp_started = false;
     uint32_t queue_full_seen = camera_transport_queue_full();
+    int64_t bulk_resume_at = 0;
     int64_t next_transport_report = 0;
     // Header plus one chunk; too large for the worker's stack, so it lives in PSRAM.
     auto *packet = static_cast<uint8_t *>(heap_caps_malloc(CHUNK + 16, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
@@ -946,6 +952,7 @@ void worker(common::Application &app) {
                 if (count == queue_full_seen) return false;
                 full_queue += count - queue_full_seen;
                 queue_full_seen = count;
+                bulk_resume_at = esp_timer_get_time() + WIFI_TX_DRAIN_US;
                 return true;
             };
             queue_filled();
@@ -987,7 +994,7 @@ void worker(common::Application &app) {
                 }
             }
             const bool streaming = viewer && images_enabled && capture_ready && !reply_waiting && !downloading && video_memory;
-            if (downloading && !reply_waiting && video_memory) {
+            if (downloading && !reply_waiting && video_memory && esp_timer_get_time() >= bulk_resume_at) {
                 // Abandon a partly sent frame; the viewer discards incomplete frames.
                 if (fb) { camera_frame_return(fb); fb = nullptr; }
                 for (int chunks = 0; transfer.active() && chunks < BULK_CHUNKS_PER_PASS; ++chunks) {
@@ -1097,7 +1104,7 @@ void worker(common::Application &app) {
                 }
                 if (fb && !streaming) { camera_frame_return(fb); fb = nullptr; }
             }
-            if (streaming) {
+            if (streaming && esp_timer_get_time() >= bulk_resume_at) {
                 // Bounded bursts: continuous capture must not saturate Wi-Fi
                 // and leave DTLS unable to send acknowledgements or controls.
                 for (int chunks = 0; fb && chunks < BULK_CHUNKS_PER_PASS; ++chunks) {

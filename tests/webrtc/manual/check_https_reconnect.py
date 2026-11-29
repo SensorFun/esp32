@@ -10,7 +10,8 @@ import socket
 
 from playwright.sync_api import sync_playwright
 from check_local_webrtc import (
-    add_password_argument, camera_password, connect_local, enter_password, identity, reboot_from_diagnostics, wait_js,
+    add_password_argument, camera_password, connect_local, enter_password, identity, load_local_viewer,
+    reboot_from_diagnostics, wait_js,
 )
 
 # Wraps the page's data channel before it exists, to count binary messages
@@ -103,8 +104,9 @@ def main():
                     failures = []
                     page.on('requestfailed', lambda request: failures.append(f'{request.method} {request.url}: {request.failure}')
                             if request.url.startswith(url) else None)
-                    page.goto(url, wait_until='load', timeout=15000)
-                    wait_js(page, "!!customElements.get('sensorfan-camera-settings')", timeout=5000)
+                    print(f'Opening local HTTPS viewer ({cycle} reboots completed)…', flush=True)
+                    load_local_viewer(page, url, failures=failures)
+                    wait_js(page, "document.querySelector('#connect')?.disabled === false", timeout=15000)
                     assert not failures, f'Local page assets failed: {failures}'
                     # Exercise the browser's parallel connection pool rather than
                     # serializing away the original two-socket eviction failure.

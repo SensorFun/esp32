@@ -38,6 +38,7 @@ from pathlib import Path
 import serial
 from serial.tools import list_ports
 from playwright.sync_api import expect, sync_playwright
+from conftest_helpers import expect_wifi_join
 
 ROOT = Path(__file__).resolve().parents[3]
 ANSI = re.compile(r'\x1b\[[0-9;]*m')
@@ -256,16 +257,10 @@ def check_local_password(browser, viewer, camera_password):
         context.close()
 
 
-def test_browser_flash_then_usb_provision(board, board_credentials, request):
+def test_browser_flash_then_usb_provision(board, board_credentials):
     device, port, board_id = board['device'], board['port'], board['board']
     ssid, wifi_password, camera_password = board_credentials
 
-    if request.config.getoption('--firmware-prebuilt'):
-        print('Using the firmware the launcher built', flush=True)
-    else:
-        print('Building firmware…', flush=True)
-        if subprocess.call([sys.executable, 'tests/webrtc/boards_launcher.py', '--build', device], cwd=ROOT):
-            raise RuntimeError('Firmware build failed')
     # Inside the site folder, which the dev server may serve files from.
     cache_dir = Path(tempfile.mkdtemp(prefix='.vite-test-', dir=ROOT / 'site' / 'node_modules'))
     try:
@@ -284,9 +279,7 @@ def test_browser_flash_then_usb_provision(board, board_credentials, request):
             page.goto(site + 'tools/flasher?project=webrtc')
 
             print('Flashing from the browser (settings cleared)…', flush=True)
-            # A fresh dev server bundles its dependencies on the first page load,
-            # which can take well over 30 s while other boards' workers compile
-            # firmware. Every board radio appears once the page has rendered.
+            # A fresh dev server bundles its dependencies on the first page load.
             try:
                 expect(page.locator('input[name=board]').first).to_be_attached(timeout=120000)
             except AssertionError:
@@ -361,7 +354,7 @@ def test_browser_flash_then_usb_provision(board, board_credentials, request):
             assert_no_access_point(bridge.output)
             assert setup.locator('#camera-access').is_visible(), 'A fresh board must ask for a camera password'
             connect(ssid, wifi_password, camera_password)
-            expect(status).to_have_text('Connected. Your settings are saved.', timeout=120000)
+            expect_wifi_join(setup, timeout=60000)
             link = setup.locator('#local-viewer-link')
             expect(link).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
             viewer = link.get_attribute('href')

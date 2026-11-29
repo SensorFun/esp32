@@ -1,7 +1,9 @@
 """Hardware fixtures for the configured ESP32 board tests."""
+from functools import cache
 import os
 from pathlib import Path
 import re
+import subprocess
 import sys
 
 from hydra import compose, initialize_config_dir
@@ -22,12 +24,10 @@ _terminal = None
 def pytest_configure(config):
     global _terminal
     _terminal = config.pluginmanager.getplugin('terminalreporter')
-    config.addinivalue_line('markers', 'xdist_group(name): run on the worker that owns this board')
 
 
 def pytest_runtest_logreport(report):
-    # Workers have no terminal reporter. The controller shows failures as they
-    # arrive, even while the other board is still running its long pipeline.
+    # Show each failure before the suite moves on to the next test.
     if report.failed and _terminal is not None:
         _terminal.write_sep('=', f'Board failure: {report.nodeid}')
         _terminal.write_line(str(report.longrepr))
@@ -49,8 +49,6 @@ def pytest_runtest_makereport(item, call):
             report.longrepr = redacted
     xml_path = item.config.getoption('xmlpath')
     if report.failed and xml_path:
-        # Write in the worker immediately; xdist can delay captured terminal
-        # output until the other board finishes its entire pipeline.
         name = re.sub(r'[^a-zA-Z0-9_.-]', '_', report.nodeid)
         path = Path(xml_path).parent / f'{name}.{report.when}.failure.log'
         descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -87,19 +85,13 @@ def _board_name(device):
 def pytest_addoption(parser):
     parser.addoption('--board-port', action='append', default=[], help='USB port override as DEVICE=PATH')
     parser.addoption('--board-device', action='append', help='Select a device from tests/webrtc/config/e2e.yaml')
-    # Set by boards_launcher.py, which builds every board before the browsers
-    # start: a build container adds and removes a network interface, and
-    # Chromium aborts page loads in flight with net::ERR_NETWORK_CHANGED.
-    parser.addoption('--firmware-prebuilt', action='store_true', help='Skip the per-test firmware build')
 
 
-def pytest_generate_tests(metafunc):
-    if "board" not in metafunc.fixturenames:
-        return
+@cache
+def _board_params(selected):
     e2e = _compose(TESTS_CONFIG, "e2e")
     if not e2e.devices:
         raise pytest.UsageError("tests/webrtc/config/e2e.yaml lists no devices; set devices to the boards under test")
-    selected = metafunc.config.getoption('--board-device')
     devices = selected if selected is not None else list(e2e.devices)
     if len(set(devices)) != len(devices) or any(d not in e2e.devices for d in devices):
         raise pytest.UsageError('Select distinct devices listed in tests/webrtc/config/e2e.yaml')
@@ -107,26 +99,49 @@ def pytest_generate_tests(metafunc):
               for device in devices]
     if len({p['board'] for p in params}) != len(params):
         raise pytest.UsageError('Devices must have distinct board build directories')
-    metafunc.parametrize("board", params, ids=devices, indirect=True)
+    return params
 
 
+def pytest_generate_tests(metafunc):
+    if "board" not in metafunc.fixturenames:
+        return
+    selected = metafunc.config.getoption('--board-device')
+    # Reuse the same parameter objects for both tests so pytest shares the
+    # session-scoped firmware build between them.
+    params = _board_params(tuple(selected) if selected is not None else None)
+    metafunc.parametrize("board", params, ids=[p['device'] for p in params], indirect=True)
+
+
+@pytest.hookimpl(trylast=True)
 def pytest_collection_modifyitems(items):
-    # Tests for one board share its USB port, so they run on one xdist worker
-    # (the launcher uses --dist loadgroup); different boards still run in parallel.
-    for item in items:
-        callspec = getattr(item, 'callspec', None)
-        if callspec and 'board' in callspec.params:
-            item.add_marker(pytest.mark.xdist_group(callspec.params['board']['device']))
+    # Keep the original test order within each device and run the devices in
+    # the order they were parametrized (configuration or --device order).
+    items.sort(key=lambda item: getattr(getattr(item, 'callspec', None), 'indices', {}).get('board', -1))
 
 
-@pytest.fixture
-def board(request):
+@pytest.fixture(scope="session")
+def board(request, board_credentials):
     info = dict(request.param)
     if not info["browser"]:
         raise pytest.UsageError("tests/webrtc/config/e2e.yaml: set browser to an installed Chromium executable")
     overrides = dict(option.split('=', 1) for option in request.config.getoption('--board-port'))
     device = info["device"]
     info["port"] = overrides[device] if device in overrides else detect_port(ROOT, info["board"])
+    command = [sys.executable, str(ROOT / 'tests/webrtc/boards_launcher.py'), '--build', device]
+    xml_path = request.config.getoption('xmlpath')
+    print(f'Building firmware for {device}…', flush=True)
+    if xml_path:
+        log = Path(xml_path).parent / f'build-{device}.log'
+        descriptor = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'w') as output:
+            result = subprocess.run(command, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT)
+        if result.returncode:
+            redact = credential_redactor(board_credentials)
+            tail = log.read_text(errors='replace').splitlines()[-15:]
+            print(redact('\n'.join(tail)), flush=True)
+            pytest.fail(f'Firmware build failed for {device}. See {log}', pytrace=False)
+    elif subprocess.run(command, cwd=ROOT).returncode:
+        pytest.fail(f'Firmware build failed for {device}', pytrace=False)
     return info
 
 

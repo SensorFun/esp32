@@ -3,6 +3,8 @@
 # The driver does not implement sharpness or denoise on the OV2640.
 name: ov2640
 controls:
+  # Keep VGA frames small enough for the ESP32's live data channel. Higher is more compressed.
+  jpeg_quality: {default: 32, range: [2, 63]}
   brightness: {default: 0, options: [-2, -1, 0, 1, 2]}
   contrast: {default: 0, options: [-2, -1, 0, 1, 2]}
   saturation: {default: 0, options: [-2, -1, 0, 1, 2]}

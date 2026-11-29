@@ -20,32 +20,32 @@ Run from any directory:
 /path/to/esp32/tests/webrtc/boards_test.sh
 ```
 
-The launcher uses `uv` to provide Python, pytest-xdist, browser automation,
+The launcher uses `uv` to provide Python, pytest, browser automation,
 esptool and Node dependencies. Docker must be running, and Chromium must already
 be installed at `browser` in `tests/webrtc/config/e2e.yaml`.
 The built-in SensorFun signaling service must be reachable.
 
-Each configured device gets its own worker. The workers run concurrently through
-firmware build, USB flash, fresh USB-only provisioning (the board must wait for
-USB setup without opening a setup access point, also after a failed join),
-public-signaling streaming and controls (including the viewer's FPS averaging
-above 5 over five readings, 10 s into the stream, at the camera's default resolution: 640 × 480 for OV sensors, 320 × 240
-for the GC0308), local camera password checks (plain
+The launcher builds the firmware once for each device and runs both hardware
+tests before building firmware for the next device. It uses the order in
+`tests/webrtc/config/e2e.yaml` or the order of repeated `--device` arguments.
+The fresh USB-only provisioning check verifies that the board
+waits for USB setup without opening an access point, even after a failed join.
+Next the test exercises public-signaling streaming and controls. Starting 10 s into the stream,
+it checks that five fresh readings from the viewer's FPS badge average above 5
+at the camera's default resolution (640 × 480 for OV sensors, 320 × 240 for the
+GC0308). It also runs local camera password checks (plain
 HTTP closed; no frames or settings without authentication; wrong password
 rejected), three HTTPS reboot/reconnect cycles, and one camera-settings save
-and reboot check followed by Reset to Default and Save. Operations
-on an individual board remain sequential. Each board leaves with default settings:
-a passing run ends with Reset to Default and Save, a run that fails after provisioning
-selects them again before it reports, and every run starts with `wifi-reset`, which
+and reboot check followed by Reset to Default and Save. Each board leaves with default settings:
+a passing run ends with Reset to Default and Save, a run that fails during the
+settings check attempts to restore them before it reports, and every run starts with `wifi-reset`, which
 also erases saved camera and motion settings. A failure on one board does not cancel
 the other board; the launcher exits unsuccessfully if any board fails.
 Each run prints the path to its full log and JUnit report under ignored
 `build/board-tests/`. Failure summaries name the failed stage; the log retains
 the detailed browser and USB diagnostics. Report directories are private.
-Workers also write a private `*.failure.log` immediately when a stage fails,
-so its details are available while the other board is still running.
-The benchmark reads firmware capture FPS from the viewer’s badge at the default
-VGA resolution. The remote streaming check leaves camera settings alone. The
+The suite also writes a private `*.failure.log` as soon as a stage fails.
+The remote streaming check leaves camera settings alone. The
 persistence check changes every available camera setting to a different supported
 value, saves through the GUI, verifies the changes after one reboot, then resets
 and saves the factory defaults.
@@ -62,7 +62,7 @@ and other flashing tools before running.
 Configure signaling in each `build/webrtc/<board>/sdkconfig` beforehand, matching
 the built-in SensorFun signaling service. Builds run in separate Docker containers,
 mount source read-only, and keep managed components, dependency locks and outputs
-in each board's build directory. Containers publish no ports. Each worker builds
+in each board's build directory. Containers publish no ports. Each streaming test builds
 the website into a private temporary directory and serves it on its own host
 loopback port; tests do not modify the development website's `site/dist` output.
 

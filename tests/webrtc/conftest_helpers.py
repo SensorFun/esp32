@@ -13,6 +13,19 @@ def compose_config(config_dir, config_name, overrides=()):
 BOARD_CREDENTIAL_ENV = ('E2E_WIFI_SSID', 'E2E_WIFI_PASSWORD', 'E2E_CAMERA_PASSWORD')
 
 
+def expect_wifi_join(setup, *, timeout):
+    from playwright.sync_api import expect
+
+    success = 'Connected. Your settings are saved.'
+    status = setup.locator('#status')
+    joined = status.filter(has_text=re.compile(r'^' + re.escape(success) + r'$'))
+    # The setup page re-enables Save and connect only when the join fails
+    # or its USB status retries are exhausted.
+    failed = setup.locator('#save:enabled')
+    expect(joined.or_(failed).first).to_be_visible(timeout=timeout)
+    expect(status).to_have_text(success, timeout=1000)
+
+
 def credential_redactor(values):
     variants = {
         variant

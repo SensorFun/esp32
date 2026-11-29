@@ -89,10 +89,11 @@ stale room slot after reprovisioning.
 Each sensor's profile is its frame grabber family's shared settings plus its own
 file in `config/frame_grabber/sensors/` (`ov2640.yaml`, `ov3660.yaml`,
 `gc0308.yaml`). `ov.yaml` lists the OV sensors and holds what they share in
-`common`: the light timing, `clock_2x`, and 15 identical controls (JPEG quality,
+`common`: the light timing, `clock_2x`, and common controls (JPEG quality,
 mirroring, white balance, exposure switches, pixel corrections). A sensor file
 holds only its differing controls (ranges, gain ceiling, OV3660 sharpness and
-denoise) and overrides any shared entry it repeats. `gc.yaml` only lists its
+denoise) and overrides any shared entry it repeats. The OV2640 uses JPEG quality
+32 by default for smaller VGA frames. The OV3660 defaults to 20. `gc.yaml` only lists its
 sensor. Each device also selects
 `config/lens/general.yaml` (currently without overrides). The firmware embeds
 all three profiles and picks one by sensor PID at runtime, so the settings panel

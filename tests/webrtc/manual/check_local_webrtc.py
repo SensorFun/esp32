@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 import serial
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error, TimeoutError as PlaywrightTimeoutError, sync_playwright
 from camera_panel import allowed_values, check_settings_panel, set_control, slide
 
 
@@ -132,11 +132,43 @@ def enter_password(page, password):
     page.locator('#camera-password').evaluate('(input, value) => { input.value = value; }', password)
 
 
+def load_local_viewer(page, url, *, failures=None):
+    """Allow for a camera's HTTPS listener becoming reachable across a restart."""
+    for attempt in range(3):
+        if failures is not None:
+            failures.clear()
+        try:
+            response = page.goto(url, wait_until='commit', timeout=10000)
+        except Error as error:
+            transient = isinstance(error, PlaywrightTimeoutError) or any(
+                code in str(error) for code in (
+                    'ERR_CONNECTION_REFUSED', 'ERR_CONNECTION_RESET', 'ERR_CONNECTION_CLOSED',
+                    'ERR_CONNECTION_TIMED_OUT', 'ERR_ADDRESS_UNREACHABLE', 'ERR_EMPTY_RESPONSE',
+                )
+            )
+            if not transient or attempt == 2:
+                raise
+            print(f'Local HTTPS navigation attempt {attempt + 1} failed; retrying', flush=True)
+            page.wait_for_timeout(1000)
+        else:
+            assert response and response.ok, f'Local viewer returned HTTP {response.status if response else "unavailable"}'
+            return
+
+
 def connect_local(page, password, *, timeout=40000):
     """Sign in on the board's viewer and wait for the authenticated channel."""
-    enter_password(page, password)
-    page.locator('#connect').click()
-    wait_js(page, "authed && channel?.readyState==='open'", timeout=timeout)
+    connected = "authed && channel?.readyState==='open'"
+    busy = "document.querySelector('#status').textContent.includes('One browser at a time')"
+    deadline = time.monotonic() + timeout / 1000
+    while True:
+        enter_password(page, password)
+        page.locator('#connect').click()
+        wait_js(page, f"({connected}) || ({busy})", timeout=max(1, int((deadline - time.monotonic()) * 1000)))
+        if page.evaluate(connected):
+            break
+        if time.monotonic() >= deadline:
+            raise TimeoutError('The camera viewer slot remained busy')
+        page.wait_for_timeout(1000)
     # The board checks the proof; the page must not keep the password anywhere.
     assert page.locator('#camera-password').input_value() == '', 'The password stayed in the form'
     assert password not in page.content(), 'The password appears in the page HTML'

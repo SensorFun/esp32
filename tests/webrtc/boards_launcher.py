@@ -1,4 +1,4 @@
-"""Launch parallel hardware tests, or an isolated firmware build for one worker.
+"""Run the hardware tests one board at a time, or build a single board.
 
 The tests use locally built firmware and a locally served website. This
 computer joins the cameras' Wi-Fi for the run (see wifi_link.py) so the local
@@ -97,14 +97,12 @@ def main():
         overrides[device] = port
     boards = [compose_config(ROOT / 'config', 'firmware', [f'device={d}']).board for d in devices]
     if len(set(boards)) != len(boards):
-        parser.error('Parallel devices must have distinct board build directories')
-    command = [sys.executable, '-m', 'pytest', 'tests/webrtc/e2e', '-v', '--tb=short',
-               '-n', str(len(devices)), '--dist', 'loadgroup']
+        parser.error('Selected devices must have distinct board build directories')
+    command = [sys.executable, '-m', 'pytest', '-p', 'no:xdist', 'tests/webrtc/e2e', '--tb=short']
     for device in devices:
         command += ['--board-device', device]
     if args.collect_only:
-        # xdist does not distribute collect-only runs.
-        command += ['-n', '0', '--collect-only']
+        command += ['-q', '--collect-only']
         return subprocess.call(command, cwd=ROOT)
     for executable in ('docker', 'npm', 'node'):
         if not shutil.which(executable):
@@ -144,31 +142,10 @@ def main():
         reports.mkdir(parents=True, exist_ok=True)
         report = Path(tempfile.mkdtemp(prefix='run-', dir=reports))
         print(f'Full test report: {report / "run.log"}', flush=True)
-        # Build every board before any browser starts: each build container adds
-        # and removes a network interface, and Chromium aborts page loads in
-        # flight with net::ERR_NETWORK_CHANGED.
-        print(f'Building firmware for {", ".join(devices)}…', flush=True)
-        builds = {}
-        for device in devices:
-            output = (report / f'build-{device}.log').open('x')
-            builds[device] = (output, subprocess.Popen([sys.executable, __file__, '--build', device], cwd=ROOT,
-                                                       stdout=output, stderr=subprocess.STDOUT))
-        failed = []
-        for device, (output, build) in builds.items():
-            if build.wait():
-                failed.append(device)
-            output.close()
-        if failed:
-            for device in failed:
-                tail = (report / f'build-{device}.log').read_text(errors='replace').splitlines()[-15:]
-                print(f'{device} firmware build failed:\n' + '\n'.join(tail), file=sys.stderr)
-            raise RuntimeError('Firmware build failed for ' + ', '.join(failed))
-        command += ['--firmware-prebuilt']
         wifi = wifi_link.connect(board_env['E2E_WIFI_SSID'], board_env['E2E_WIFI_PASSWORD'],
                                  config.get('wifi_module'), ROOT / 'build/board-tests/wifi.lock')
-        print(f'Running {len(devices)} board pipelines in parallel: {", ".join(devices)}', flush=True)
-        print('Each pipeline flashes, provisions, and tests its own board.', flush=True)
-        command += ['--junitxml', str(report / 'results.xml'), '-o', 'junit_logging=all']
+        print(f'Running board tests in order: {", ".join(devices)}', flush=True)
+        command += ['-v', '--junitxml', str(report / 'results.xml'), '-o', 'junit_logging=all']
         with (report / 'run.log').open('x') as log:
             (report / 'run.log').chmod(0o600)
             with subprocess.Popen(command, cwd=ROOT, stdout=subprocess.PIPE,
