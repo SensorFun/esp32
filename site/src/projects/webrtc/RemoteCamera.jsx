@@ -9,6 +9,10 @@ import '../../../../projects/common/camera_ui/logs.js';
 import '../../../../projects/common/camera_ui/motion.js';
 
 const cameraCookie = 'esp32_camera_mac';
+// How long a refused ("busy") connect keeps retrying: longer than the camera's
+// 15-second takeover of a silent session (PEER_TAKEOVER_US in main.cpp).
+const BUSY_RETRY_MS = 25000;
+const BUSY_RETRY_INTERVAL_MS = 3000;
 const formatMac = value => normalizeMac(value).match(/../g).join(':').toUpperCase();
 function savedCamera() {
   try {
@@ -103,7 +107,7 @@ export function RemoteCamera({ onSessionState }) {
   }
   useEffect(() => () => { generation.current++; onSessionState('idle'); const session = connection.current; if (session) { clearInterval(session.heartbeat); clearTimeout(session.timeout); session.socket?.close({ notifyPeer: Boolean(session.peer) }); session.peer?.close(); if (session.url) URL.revokeObjectURL(session.url); } }, []);
   function command(message) { const channel = connection.current?.channel; if (connection.current?.authenticated && channel?.readyState === 'open') channel.send(JSON.stringify(message)); }
-  async function connect(attempt = 0) {
+  async function connect(attempt = 0, busyUntil = null) {
     let secret = password;
     setPassword('');
     stop();
@@ -262,7 +266,23 @@ export function RemoteCamera({ onSessionState }) {
         }
       } catch (error) { if (alive()) stop(error.message); }
     };
-    session.socket.onerror = error => { if (alive() && !session.authenticated) stop(error.message || 'Cannot reach the signaling server.'); };
+    session.socket.onerror = error => {
+      if (!alive() || session.authenticated) return;
+      // The camera hands a silent session to a new viewer after 15 seconds.
+      // A previous session whose disconnect Wi-Fi lost (or a reloaded tab)
+      // holds it until then, so keep asking for a while before reporting it.
+      if (error.code === 'busy') {
+        const until = busyUntil ?? Date.now() + BUSY_RETRY_MS;
+        if (Date.now() + BUSY_RETRY_INTERVAL_MS < until) {
+          clearTimeout(session.timeout);
+          session.socket.close();
+          setStatus('Camera is still closing a previous session; retrying…');
+          session.timeout = setTimeout(() => { if (alive()) connect(attempt, until); }, BUSY_RETRY_INTERVAL_MS);
+          return;
+        }
+      }
+      stop(error.message || 'Cannot reach the signaling server.');
+    };
     session.socket.onclose = () => { if (alive() && !session.authenticated) stop('Signaling connection disconnected'); };
   }
   // While image streaming is off, the placeholder (and the motion cells over it)

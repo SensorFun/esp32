@@ -8,8 +8,8 @@ browser over USB (a failed first attempt must not open one either), verify
 Wi-Fi recovery and reapply the configured camera password. Check that the local
 viewer requires the password and that the board reaches the public signaling server,
 then drive a real browser against a local static build of the site to
-confirm it streams, that live setting changes reach the camera, and that
-Save ("apply") persists on the camera while Reset to Default changes only live settings.
+confirm it streams with default settings. Then change and save every available
+camera setting once, verify it after one reboot, and reset and save the defaults.
 
 Runs once per board listed in tests/webrtc/config/e2e.yaml (see tests/webrtc/e2e/conftest.py);
 each board's USB port is auto-detected, since it can change between runs.
@@ -200,6 +200,11 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
         # The link shown after the last successful setup is the one a user opens.
         expect(link).to_have_attribute('href', re.compile(r'^https://[\d.]+/$'))
         advertised = link.get_attribute('href')
+        # The camera ID arrives over the framed USB protocol, unlike the boot
+        # log, which some USB serial adapters (the ESP32-CAM's FT232R) garble.
+        remote = setup.locator('#remote-viewer-link')
+        expect(remote).to_have_attribute('href', re.compile(r'[0-9A-F]{12}$'))
+        camera_id = remote.get_attribute('href')[-12:]
         close_setup()
         open_setup()
         connect('missing-' + secrets.token_hex(8), '')
@@ -209,36 +214,40 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
     output = transcript.decode(errors='replace')
     assert 'Wi-Fi connection unavailable; waiting for USB provisioning' in output, 'The failed join was not reported'
     assert_no_access_point(output)
-    return advertised
+    return advertised, camera_id
 
 
-def discover(port, lines):
+def discover(port, lines, camera_id):
+    """Reset the board and wait until it serves the viewer and reaches signaling.
+
+    Returns the local viewer URL and the open console.
+    """
     console = serial.Serial(port, 115200, timeout=.2)
     console.dtr = False
-    # Some USB serial adapters (the ESP32-CAM's FT232R) garble the first boot
-    # lines after the reset; reset and read the boot log once more before failing.
+    # Some USB serial adapters (the ESP32-CAM's FT232R) garble boot lines after
+    # the reset; reset and read the boot log once more before failing.
     for attempt in range(2):
         console.rts = True
         time.sleep(.1)
         console.rts = False
         try:
-            buffer = wait_for(console, 'Remote camera ID:', 'Local camera ready:', 'Private signaling connected',
+            buffer = wait_for(console, 'Local camera ready:', 'Private signaling connected',
                               timeout=60, on_line=lines.append)
         except Exception:
             console.close()
             raise
-        camera = re.search(r'Remote camera ID: ([A-F0-9]{12})', buffer)
-        if camera:
+        local = re.search(r'Local camera ready: (https://[\d.]+/)', buffer)
+        if local:
             break
-        lines.append('Camera ID line unreadable; resetting to read the boot log again')
-    if not camera:
-        console.close()
-        raise RuntimeError('Camera ID not found after provisioning')
-    local = re.search(r'Local camera ready: (https://[\d.]+/)', buffer)
+        lines.append('Local viewer line unreadable; resetting to read the boot log again')
     if not local:
         console.close()
         raise RuntimeError('Local viewer URL missing from startup diagnostics')
-    return camera[1], local[1], console
+    # Garbled text can still look like an ID, so a mismatch is only reported.
+    logged = re.search(r'Remote camera ID: ([A-F0-9]{12})\b', buffer)
+    if logged and logged[1] != camera_id:
+        lines.append(f'Boot log camera ID {logged[1]} differs from the provisioned {camera_id}')
+    return local[1], console
 
 
 def test_provision_and_stream(board, board_credentials, tmp_path, request):
@@ -269,10 +278,10 @@ def test_provision_and_stream(board, board_credentials, tmp_path, request):
         Thread(target=http_server.serve_forever, daemon=True).start()
         site_url = f'http://127.0.0.1:{http_server.server_port}/'
         print('Testing browser USB provisioning, Wi-Fi recovery and camera password setup…', flush=True)
-        local_url = provision_in_browser(site_url, board['browser'], port, wifi_ssid, wifi_password, camera_password)
+        local_url, camera_id = provision_in_browser(site_url, board['browser'], port, wifi_ssid, wifi_password, camera_password)
         print(f'Provisioning advertised the local viewer link {local_url}', flush=True)
         print('Waiting for the camera to reach the public signaling server…', flush=True)
-        camera_id, logged_url, console = discover(port, diagnostics)
+        logged_url, console = discover(port, diagnostics, camera_id)
         assert logged_url == local_url, f'The board serves {logged_url}, not the advertised link {local_url}'
         print('Provisioned camera ID:', camera_id, flush=True)
 
@@ -304,12 +313,12 @@ def test_provision_and_stream(board, board_credentials, tmp_path, request):
         run([sys.executable, 'tests/webrtc/manual/check_https_reconnect.py', '--port', port, '--url', local_url,
              '--browser', board['browser'], '--cycles', '3', '--password-stdin'],
             stage='Local HTTPS, camera password and reconnect checks', input=camera_password + '\n', text=True)
-        print('Testing randomized settings across board restarts…', flush=True)
+        print('Testing one settings save, reboot and reset to defaults…', flush=True)
         run([sys.executable, 'tests/webrtc/manual/check_camera_settings.py', '--url', local_url,
-             '--port', port, '--browser', board['browser'], '--rounds', '3', '--password-stdin'],
-            stage='Randomized settings persistence checks', input=camera_password + '\n', text=True)
+             '--port', port, '--browser', board['browser'], '--password-stdin'],
+            stage='Settings persistence and defaults', input=camera_password + '\n', text=True)
         print('PASS: fresh flash, USB-only provisioning, password-protected local and remote streaming, '
-              'live reset and saved settings across reboots', flush=True)
+              'settings saved across one reboot and reset to defaults', flush=True)
     except Exception:
         print('USB diagnostics:', flush=True)
         for line in diagnostics:

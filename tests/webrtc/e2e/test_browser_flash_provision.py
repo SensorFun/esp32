@@ -302,12 +302,24 @@ def test_browser_flash_then_usb_provision(board, board_credentials, request):
             page.get_by_role('tab', name='USB Port', exact=True).click()
             expect(page.get_by_test_id('selected-port')).to_be_visible()
             page.get_by_role('tab', name='Flash', exact=True).click()
-            page.get_by_label('Speed', exact=True).select_option('460800')
+            # The ESP32-CAM's FT232R link has stalled during browser writes at
+            # 460800. Exercise the same write and verification path at ROM speed.
+            flash_baud = '115200' if board_id == 'esp32_ai-thinker_cam' else '460800'
+            page.get_by_label('Speed', exact=True).select_option(flash_baud)
             page.get_by_role('checkbox', name=re.compile('^Clear settings')).check()
             page.once('dialog', lambda dialog: dialog.accept())
             page.get_by_role('button', name='Clear settings and flash', exact=True).click()
-            expect(page.get_by_test_id('flash-status')).to_have_text(
-                'Settings cleared. Firmware written and verified. Board restarted.', timeout=300000)
+            try:
+                expect(page.locator('.flasher-progress:is([data-state="done"], [data-state="error"])')).to_be_attached(
+                    timeout=300000)
+                expect(page.get_by_test_id('flash-status')).to_have_text(
+                    'Settings cleared. Firmware written and verified. Board restarted.')
+            except AssertionError:
+                details = page.locator('.flasher-log pre').all_text_contents()
+                print(f'Flasher details at {flash_baud} baud:\n' + '\n'.join(details)[-4000:], flush=True)
+                if page_errors:
+                    print('Flasher page errors:', page_errors, flush=True)
+                raise
 
             print('Setting up Wi-Fi in the USB popup…', flush=True)
             popup = page.get_by_role('dialog', name='Provision WebRTC camera')

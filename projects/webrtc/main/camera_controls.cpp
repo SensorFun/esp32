@@ -22,7 +22,7 @@ static CameraTiming timing;
 static constexpr const char *timing_names[] = {"high_light", "mid_light", "low_light"};
 #include "camera_profiles.h"
 static sensor_t *sensor;
-static camera_config_t active_config{}, full_config{};
+static camera_config_t active_config{};
 static framesize_t configured_resolution = FRAMESIZE_QVGA;
 static bool motion_idle = false;
 static const char *sensor_name;
@@ -37,6 +37,7 @@ static bool sensor_ready = false;
 static bool capture_idle;
 static constexpr char stream_setting[] = "stream_images";
 static esp_err_t restore_settings();
+static bool set_resolution(framesize_t size);
 static cJSON *settings_values(bool streaming = stream_images);
 static bool is_gc() { return sensor->id.PID == GC0308_PID; }
 bool camera_stream_images() { return stream_images; }
@@ -133,7 +134,7 @@ esp_err_t camera_start(bool restore_saved) {
         err = esp_camera_init(&cfg);
     }
     if (err != ESP_OK) return err;
-    active_config = full_config = cfg;
+    active_config = cfg;
     motion_idle = false;
     configured_resolution = FRAMESIZE_QVGA;
     sensor = esp_camera_sensor_get();
@@ -149,8 +150,8 @@ esp_err_t camera_start(bool restore_saved) {
     for (const auto &candidate : profiles) if (!strcmp(candidate.sensor, sensor_name)) profile = &candidate;
     if (!profile) return ESP_ERR_NOT_SUPPORTED;
     timing.set_clock_doubler(profile->clock_2x, profile->clock_2x_max);
-    // Capture starts at QVGA (and idles at QQVGA); a viewer gets this size
-    // until saved settings select another (YAML default_resolution).
+    // Start the sensor at QVGA, then use the profile or saved resolution
+    // for streaming. Native JPEG mode switches apply it when a viewer joins.
     configured_resolution = profile->default_resolution;
     if (sensor->set_framesize(sensor, FRAMESIZE_QVGA) || !restore_timing(0)) return ESP_FAIL;
     // The camera clock and the sensor's pixel bus run beside the PCB antenna.
@@ -168,7 +169,6 @@ esp_err_t camera_start(bool restore_saved) {
             return ESP_FAIL;
         }
     }
-    ESP_LOGI("camera", "Detected %s; YAML defaults applied; %s 320x240", sensor_name, is_gc() ? "YUV422 + software JPEG" : "JPEG");
     cJSON *defaults_json = settings_values(true);
     char *defaults_text = cJSON_PrintUnformatted(defaults_json);
     if (!defaults_text) { cJSON_Delete(defaults_json); return ESP_ERR_NO_MEM; }
@@ -177,7 +177,14 @@ esp_err_t camera_start(bool restore_saved) {
     if (restore_saved) {
         esp_err_t restore_err = restore_settings();
         if (restore_err != ESP_OK) return restore_err;
+        // Raw sensors do not switch modes when a viewer joins. Apply the
+        // configured size now, including on fresh boots with no NVS settings.
+        if (is_gc() && sensor->status.framesize != configured_resolution &&
+            !set_resolution(configured_resolution)) return ESP_FAIL;
     }
+    const auto &size = resolution[sensor->status.framesize];
+    ESP_LOGI("camera", "Detected %s; %s capture at %ux%u", sensor_name,
+             is_gc() ? "YUV422 + software JPEG" : "JPEG", unsigned(size.width), unsigned(size.height));
     if (stream_images) settle();
     else mark_restart();
     sensor_ready = true;
@@ -467,61 +474,47 @@ esp_err_t camera_select_motion_idle(bool idle) {
     idle = default_capture(idle);
     if (is_gc() || motion_idle == idle) return ESP_OK;
     snapshot_controls();
-    camera_config_t next = full_config;
-    if (idle) {
-        // Two JPEG slots sized for VGA (about 60 KiB each, from width x
-        // height / 5); the sensor is moved to QQVGA before frames are used.
-        // The headroom covers QQVGA at the user's JPEG quality, which is
-        // restored with the other controls (2 makes far larger frames than the
-        // default 12). Two slots keep the sensor capturing while one frame is
-        // copied or streamed, as at full resolution. They are in PSRAM: on the
-        // ESP32, internal RAM must stay free for the TLS handshake of the next
-        // viewer, which arrives in this mode.
-        next.frame_size = FRAMESIZE_VGA;
-        next.fb_count = 2;
-        next.fb_location = CAMERA_FB_IN_PSRAM;
-        next.grab_mode = CAMERA_GRAB_LATEST;
-    }
-    sensor_ready = false;
+    const framesize_t size = idle ? FRAMESIZE_QQVGA : configured_resolution;
+    // Change only the sensor's output size, as a resolution change does, and
+    // keep the driver with its two PSRAM buffers sized for the largest image
+    // (live video and recording need them anyway). Every viewer connect and
+    // disconnect switches modes; restarting the driver for each re-probed the
+    // sensor, and on the ESP32-CAM some probes found no sensor at all.
     camera_frames_pause();
-    const auto attempt = [&](bool power_cycle) {
-        if (power_cycle) {
-            esp_camera_deinit();  // Harmless when the failed attempt already freed the driver.
-            power_cycle_sensor();
+    bool changed = set_resolution(size);
+    esp_err_t result = changed ? ESP_OK : ESP_FAIL;
+    if (!changed) {
+        // An SCCB write failed. Restart the driver with sensor power cut, which
+        // has cleared a hung sensor bus; a failure goes to the caller's recovery.
+        ESP_LOGW("camera", "Capture size change failed; restarting the camera with sensor power cycle");
+        sensor_ready = false;
+        esp_camera_deinit();  // Harmless when the driver is already freed.
+        power_cycle_sensor();
+        result = esp_camera_reconfigure(&active_config);
+        sensor = result == ESP_OK ? esp_camera_sensor_get() : nullptr;
+        if (result == ESP_OK && (!sensor || sensor->id.PID != restore_point.sensor_id)) result = ESP_ERR_INVALID_STATE;
+        if (result == ESP_OK) {
+            capture_idle = false;
+            gpio_set_drive_capability(gpio_num_t(XCLK_GPIO_NUM), GPIO_DRIVE_CAP_0);
+            const int drive = sensor->id.PID == OV2640_PID
+                ? sensor->set_reg(sensor, 0x109, 0x03, 0)
+                : sensor->set_reg(sensor, 0x302c, 0xc0, 0);
+            // Reinitialize the timing helper before reading its selected profile.
+            if (drive || !restore_timing(0)) result = ESP_FAIL;
+            else result = restore_controls(size);
         }
-        esp_err_t result = esp_camera_reconfigure(&next);
-        if (result != ESP_OK) return result;
-        active_config = next;
-        capture_idle = false;
-        sensor = esp_camera_sensor_get();
-        if (!sensor || sensor->id.PID != restore_point.sensor_id) return ESP_ERR_INVALID_STATE;
-        gpio_set_drive_capability(gpio_num_t(XCLK_GPIO_NUM), GPIO_DRIVE_CAP_0);
-        const int drive = sensor->id.PID == OV2640_PID
-            ? sensor->set_reg(sensor, 0x109, 0x03, 0)
-            : sensor->set_reg(sensor, 0x302c, 0xc0, 0);
-        // Reinitialize the timing helper before reading its selected profile.
-        if (drive || !restore_timing(0)) return ESP_FAIL;
-        return restore_controls(idle ? FRAMESIZE_QQVGA : configured_resolution);
-    };
-    // Each switch re-probes the sensor. On the ESP32-CAM about half of the
-    // plain restarts fail: an SCCB write times out ("Failed to set frame
-    // size") or the probe finds no sensor. One retry with sensor power cut has
-    // cleared every case seen, so it is logged here but is not a camera fault;
-    // a second failure goes to the caller's recovery and Diagnostics.
-    esp_err_t result = attempt(false);
-    if (result != ESP_OK) {
-        ESP_LOGW("camera", "Capture mode change failed (%s); retrying with sensor power cycle", esp_err_to_name(result));
-        result = attempt(true);
+    }
+    if (result == ESP_OK) {
+        motion_idle = idle;
+        sensor_ready = true;
+        settle();  // Also drops frames captured at the previous size.
     }
     camera_frames_resume();
     if (result != ESP_OK) return result;
-    motion_idle = idle;
-    sensor_ready = true;
-    settle();
-    const auto &size = resolution[sensor->status.framesize];
-    ESP_LOGI("camera", "Capture mode: %ux%u JPEG, %s", unsigned(size.width), unsigned(size.height),
+    const auto &captured = resolution[sensor->status.framesize];
+    ESP_LOGI("camera", "Capture mode: %ux%u JPEG, %s", unsigned(captured.width), unsigned(captured.height),
              idle ? "default capture" : "selected resolution");
-    diagnostic_eventf("info", "Capture mode: %ux%u JPEG, %s", unsigned(size.width), unsigned(size.height),
+    diagnostic_eventf("info", "Capture mode: %ux%u JPEG, %s", unsigned(captured.width), unsigned(captured.height),
                       idle ? "default capture" : "selected resolution");
     return ESP_OK;
 }

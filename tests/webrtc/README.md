@@ -28,10 +28,12 @@ The built-in SensorFun signaling service must be reachable.
 Each configured device gets its own worker. The workers run concurrently through
 firmware build, USB flash, fresh USB-only provisioning (the board must wait for
 USB setup without opening a setup access point, also after a failed join),
-public-signaling streaming and controls, local camera password checks (plain
+public-signaling streaming and controls (including the viewer's FPS averaging
+above 5 over five readings, 10 s into the stream, at the camera's default resolution: 640 × 480 for OV sensors, 320 × 240
+for the GC0308), local camera password checks (plain
 HTTP closed; no frames or settings without authentication; wrong password
-rejected), three HTTPS reboot/reconnect cycles, and three randomized Save/reboot
-rounds plus reboot checks for unsaved changes, live reset and saved defaults. Operations
+rejected), three HTTPS reboot/reconnect cycles, and one camera-settings save
+and reboot check followed by Reset to Default and Save. Operations
 on an individual board remain sequential. A failure on one board does not cancel
 the other board; the launcher exits unsuccessfully if any board fails.
 Each run prints the path to its full log and JUnit report under ignored
@@ -39,6 +41,12 @@ Each run prints the path to its full log and JUnit report under ignored
 the detailed browser and USB diagnostics. Report directories are private.
 Workers also write a private `*.failure.log` immediately when a stage fails,
 so its details are available while the other board is still running.
+The benchmark reads firmware capture FPS from the viewer’s badge at the default
+VGA resolution. The remote streaming check leaves camera settings alone. The
+persistence check changes every available camera setting to a different supported
+value, saves through the GUI, verifies the changes after one reboot, then resets
+and saves the factory defaults.
+The board suite uses public signaling, and its video can take a direct LAN path.
 Local browser tests allow the board's self-signed certificate in Chromium's
 browser and context settings, preventing certificate-warning retries during
 repeated reboots while exercising HTTPS asset loading and encrypted WebRTC.

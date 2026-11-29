@@ -49,17 +49,24 @@ def identity(port):
         if url and fingerprint:
             console.runtime_faults = []
             def drain():
+                pending = b''
                 while console.is_open and not console.drain_stop.is_set():
                     try:
-                        line = console.readline().decode(errors='replace').strip()
+                        # readline() returns a partial line when the read times
+                        # out; keep it until the rest arrives, or filters miss it.
+                        pending += console.readline()
                     except (TypeError, OSError, serial.SerialException):
                         if console.drain_stop.is_set() or not console.is_open:
                             return
                         raise
+                    if not pending.endswith(b'\n'):
+                        if len(pending) < 4096:
+                            continue
+                    line, pending = pending.decode(errors='replace').strip(), b''
                     if any(term in line.lower() for term in ('task_wdt', 'guru meditation', 'abort() was called', 'assert failed', 'stack canary', 'corrupt heap', 'rst:')):
                         console.runtime_faults.append(line)
-                    if any(term in line.lower() for term in ('peer state', 'dtls', 'e (', 'abort()', 'assert failed', 'sctp', 'ice agent', 'guru meditation', 'backtrace:', 'stack canary', 'corrupt heap', 'rst:', 'camera_transport', 'stalled camera', 'task_wdt', 'closing camera peer', 'control send failed', 'video paused', 'transport:')):
-                        print('USB:', line)
+                    if any(term in line.lower() for term in ('peer state', 'dtls', 'e (', 'abort()', 'assert failed', 'sctp', 'ice agent', 'guru meditation', 'backtrace:', 'stack canary', 'corrupt heap', 'rst:', 'camera_transport', 'stalled camera', 'task_wdt', 'closing camera peer', 'control send failed', 'video paused', 'transport:', 'viewer')):
+                        print('USB:', line, flush=True)
             console.diagnostic_thread = threading.Thread(target=drain, daemon=True)
             console.diagnostic_thread.start()
             return url[1], fingerprint[1], console
@@ -81,7 +88,13 @@ def wait_js(page, expression, *, arg=None, timeout=40000):
         if expression.startswith("document.querySelector('#preview')") and page.evaluate('pc === null'):
             raise RuntimeError(page.locator('#status').inner_text())
         page.wait_for_timeout(100)
-    raise TimeoutError('Browser condition timed out')
+    # The viewer's status line says why a connection ended (for example an
+    # authentication error or a failed connection); include it in the failure.
+    try:
+        state = page.evaluate("({status: document.querySelector('#status')?.textContent ?? '', channel: typeof channel === 'undefined' ? 'none' : channel?.readyState ?? 'none', pc: typeof pc === 'undefined' ? 'none' : pc?.connectionState ?? 'none'})")
+    except Exception as error:  # The page itself may be gone.
+        state = f'unavailable ({error.__class__.__name__})'
+    raise TimeoutError(f'Browser condition timed out: {expression[:80]}; page {state}')
 
 
 def add_password_argument(parser):

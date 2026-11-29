@@ -158,16 +158,21 @@ default Mid light, the doubled OV2640 clock divided by two equals the native
 clock; High light runs it at twice the native rate. Settings replies report the
 readback as `clock_2x`.
 
-The stream is hardware JPEG, initially at the frame grabber's
-`default_resolution` (640x480 in `ov.yaml`, 320x240 in `gc.yaml`) unless saved settings select
-another resolution. Streaming has no fixed FPS cap. The viewers' FPS is the
+The stream starts at the frame grabber's `default_resolution` (640×480 in
+`ov.yaml`, 320×240 in `gc.yaml`) unless saved settings select another resolution.
+The GC0308 has no hardware JPEG: its software-encoded 640×480 frames are 43–59 KB,
+two to four times the OV sensors', which limits the ESP32-S3 to about 4 FPS.
+Streaming has no fixed FPS cap. The viewers' FPS is the
 camera's: frames grabbed per second for live video, motion detection or
 recording, sent in each `motion_status` as `capture_fps`. It stays meaningful
 with streaming off, and reads 0 only when nothing uses the camera. Frames are split into
 2048-byte chunks with a 16-byte little-endian
 header (`JPEG` magic, frame sequence, total size, byte offset). The viewer
-bounds-checks and reassembles frames. Backpressure retries are bounded and
-incomplete frames are discarded. Commands are bounded JSON messages on the
+bounds-checks and reassembles frames. A full send cache only pauses a frame:
+the camera keeps sending it while the viewer stays connected, and read-only
+requests (such as the viewer's settings refresh every 5 seconds) do not
+interrupt it, so a large frame still arrives on a slow link. The viewer
+discards a frame it never received completely. Commands are bounded JSON messages on the
 same encrypted channel; no camera-control HTTP endpoints exist.
 Frame capture waits at most 100 ms per poll so the worker continues processing
 WebRTC traffic between missing frames. Eight seconds without a frame triggers
@@ -208,11 +213,14 @@ stream and filling its TX queue. Video admission pauses below 12 KiB of free int
 The PSRAM allocation threshold is 512 bytes to keep packet payloads out of scarce
 internal RAM. Wi-Fi and lwIP buffers stay in internal RAM: copying them from
 PSRAM slowed the ESP32's transmit queue enough to drop viewers. Camera JPEGs for live streaming and recording stay in PSRAM.
-Native JPEG sensors capture 160 × 120 by default, into two PSRAM camera
-buffers, whether or not motion detection is on. The selected resolution is used
-only while live video streams or the SD card records (manually, or once motion
-is confirmed); selecting 160 × 120 never restarts the camera. Each switch
-restarts the driver, retrying once with sensor power cut. High-resolution JPEGs
+Native JPEG sensors capture 160 × 120 by default, whether or not motion
+detection is on. The selected resolution is used only while live video streams
+or the SD card records (manually, or once motion is confirmed). A switch changes
+only the sensor's output size; the driver keeps its two PSRAM camera buffers
+sized for the largest image. Restarting the driver for every viewer connect and
+disconnect re-probed the sensor each time, and on the ESP32-CAM some probes
+found no sensor. Only a failed size change restarts the driver, with sensor
+power cut. High-resolution JPEGs
 are downscaled for motion analysis. The motion and recorder worker
 stacks remain in PSRAM. Camera capture and the peer worker run on CPU1.
 
@@ -379,13 +387,12 @@ session that skips authentication gets only authentication errors (no frames,
 settings or recordings), and a wrong password is rejected.
 The viewer allows four HTTPS sockets so browser parallel connections do not
 evict a controls-module download, and enables Connect only after controls load.
-Three randomized rounds change at least five supported image controls, resolution,
-and light timing. Each round saves through the GUI, restarts the board over USB,
-opens a new viewer, and compares the complete reported configuration. It also
-checks unsaved changes and Reset to Default across restarts, then restores the
-original settings. The printed seed can be replayed with `--seed`; use `--rounds`
-to increase coverage. The persistence tool needs `--url` and `--port`; snapshots
-are optional and contain settings only.
+The persistence check changes every supported camera setting to a different
+advertised value, saves through the GUI, and verifies the complete configuration
+after one USB reboot. It then resets and saves the factory defaults, comparing
+both replies with the freshly provisioned baseline. The persistence check takes
+`--url` and `--port`. A settings-only snapshot can be captured with
+`--capture --snapshot PATH`.
 
 ## Private signaling
 

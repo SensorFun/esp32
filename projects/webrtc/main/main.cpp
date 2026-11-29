@@ -649,7 +649,7 @@ void worker(common::Application &app) {
     size_t offset = 0;
     uint32_t sequence = 0;
     int64_t capture_stalled_since = 0;
-    int64_t last_progress = 0, next_status = 0;
+    int64_t next_status = 0;
     bool sntp_started = false;
     uint32_t queue_full_seen = camera_transport_queue_full();
     int64_t next_transport_report = 0;
@@ -809,11 +809,23 @@ void worker(common::Application &app) {
                 ++timing.passes;
             }
             if (!commands.empty()) {
-                if (fb) { camera_frame_return(fb); fb = nullptr; }
                 cJSON *request = cJSON_Parse(commands.front().c_str());
                 commands.pop_front();
+                // Read-only requests keep the frame being sent. The viewer asks
+                // for settings every 5 seconds, and a large frame on a slow link
+                // takes longer than that, so dropping it here meant no frame of
+                // that size ever arrived. Anything else may change the camera
+                // or the stream and releases the frame first.
+                static constexpr const char *keeps_frame[] = {"get", "motion_get", "recordings", "recording_index",
+                                                              "recording_info", "logs_get", "crash_summary", "time"};
+                const cJSON *requested = request ? cJSON_GetObjectItemCaseSensitive(request, "op") : nullptr;
+                bool read_only = false;
+                if (cJSON_IsString(requested)) {
+                    for (const char *name : keeps_frame) read_only = read_only || !strcmp(requested->valuestring, name);
+                }
+                if (fb && !read_only) { camera_frame_return(fb); fb = nullptr; }
                 if (request) {
-                    const cJSON *op = cJSON_GetObjectItemCaseSensitive(request, "op");
+                    const cJSON *op = requested;
                     cJSON *reply = nullptr;
                     if (cJSON_IsString(op) && !strcmp(op->valuestring, "logs_get")) {
                         if (now >= next_logs && replies.size() < 4) {
@@ -1042,7 +1054,7 @@ void worker(common::Application &app) {
                 const int64_t capture_started = esp_timer_get_time();
                 fb = get_frame(streaming);
                 if (streaming) timing.capture_us += esp_timer_get_time() - capture_started;
-                if (streaming) { offset = 0; ++sequence; last_progress = esp_timer_get_time(); }
+                if (streaming) { offset = 0; ++sequence; }
                 if (fb) {
                     capture_stalled_since = 0;
                     frame_ok();
@@ -1090,11 +1102,16 @@ void worker(common::Application &app) {
                     if (ret == 0) timing.bytes += size;
                     if (ret == 0 && offset + size == fb->len) ++timing.frames;
                     if (ret == 0) {
-                        offset += size; last_progress = esp_timer_get_time();
+                        offset += size;
                     } else if (ret == ESP_PEER_ERR_WOULD_BLOCK || ret == ESP_PEER_ERR_NO_MEM) {
                         ++full_cache;
                     }
-                    if (offset == fb->len || esp_timer_get_time() - last_progress > 2000000 || (ret != 0 && ret != ESP_PEER_ERR_WOULD_BLOCK && ret != ESP_PEER_ERR_NO_MEM)) {
+                    // A full send cache only delays the frame: keep sending it for
+                    // as long as the viewer stays connected (dead peers are closed
+                    // by the heartbeat timeout). Restarting after a pause discarded
+                    // what was sent, so on a congested link a large frame never
+                    // completed.
+                    if (offset == fb->len || (ret != 0 && ret != ESP_PEER_ERR_WOULD_BLOCK && ret != ESP_PEER_ERR_NO_MEM)) {
                         camera_frame_return(fb); fb = nullptr;
                     }
                     // A full Wi-Fi TX queue ends the burst, as for downloads above.

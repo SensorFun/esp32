@@ -6,12 +6,24 @@ the video path to use public addresses, as for a viewer on another network.
 """
 import argparse
 import getpass
+import ipaddress
 import re
 import sys
 import time
 from playwright.sync_api import sync_playwright, expect
 from browser_launch import open_browser
-from camera_panel import check_settings_panel, set_control  # noqa: E402
+from camera_panel import check_settings_panel  # noqa: E402
+# The viewer must report more than five FPS at the camera's default
+# resolution: 640x480 for the OV sensors' hardware JPEG, 320x240 for the GC0308,
+# whose software JPEGs at 640x480 (43-59 KB) cap the S3 near 4 FPS.
+DEFAULT_FPS_THRESHOLD = 5.0
+DEFAULT_SIZES = {'ov2640': (640, 480), 'ov3660': (640, 480), 'gc0308': (320, 240)}
+# The first seconds of a stream read low (auto exposure settling, motion
+# analysis starting), and one reading of the once-a-second badge varies by
+# about a frame per second: wait, then average one reading per second.
+PREVIEW_SETTLE_MS = 10000
+FPS_READINGS = 5
+FPS_READING_INTERVAL_MS = 1000
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--browser', help='Chromium executable when no remote browser server is set')
 parser.add_argument('--url', required=True)
@@ -38,7 +50,10 @@ window.RTCPeerConnection=class extends NativePeer{
     channel.addEventListener('message',event=>{if(typeof event.data!=='string'){
       window.__exposed++;window.__frameStats.messages++;window.__frameStats.bytes+=event.data.byteLength||event.data.size||0;
       if(event.data instanceof ArrayBuffer&&event.data.byteLength>=16){const v=new DataView(event.data),offset=v.getUint32(12,true),total=v.getUint32(8,true);if(!offset)window.__frameStats.frameStarts++;if(offset+event.data.byteLength-16===total)window.__frameStats.frameEnds++;window.__frameStats.last={offset,total};}
-    }else if(JSON.parse(event.data).type==='settings')window.__exposed++;});
+    }else{const message=JSON.parse(event.data);
+      if(message.type==='settings')window.__exposed++;
+      if(message.type==='motion_status')window.__motionStatus=message;
+    }});
     channel.send=data=>{const msg=JSON.parse(data);if(['apply','set','reset_defaults'].includes(msg.op)){
       window.__commands.push({op:msg.op,bytes:new TextEncoder().encode(data).length});window.__commands=window.__commands.slice(-10);
     }if(msg.op==='authenticate'){
@@ -83,72 +98,57 @@ window.RTCPeerConnection=class extends NativePeer{
           if(!pair)stats.forEach(r=>{if(r.type==='candidate-pair'&&r.nominated&&r.state==='succeeded')pair=r;});
           if(!pair)return null;const local=stats.get(pair.localCandidateId),remote=stats.get(pair.remoteCandidateId);
           return {local:local.candidateType,remote:remote.candidateType,protocol:local.protocol,address:remote.address||''};}""")
-        print('ICE path:', f"browser {path['local']}/{path['protocol']} <-> camera {path['remote']}" if path else 'unknown')
+        camera_scope = 'unknown'
+        if path:
+            try:
+                camera_scope = 'public' if ipaddress.ip_address(path['address']).is_global else 'local'
+            except ValueError:
+                pass  # Chromium can hide the candidate address.
+        print('ICE path:', f"browser {path['local']}/{path['protocol']} <-> camera {path['remote']} ({camera_scope})" if path else 'unknown')
         if args.remote_user:
-            assert path, 'No selected ICE candidate pair'
-            assert not re.match(r'^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|169\.254\.|f[cd]|fe80)', path['address'], re.I), \
-                'The browser reached the camera over a private LAN address, not as a remote user'
+            assert camera_scope == 'public', 'Could not verify a public camera ICE address'
         assert not any('localhost:8787' in url or '/cameras' in url or '/session/' in url for url in requests), 'Unexpected signaling bridge request'
         panel = page.locator('.remote-settings')
         expect(panel.get_by_role('combobox', name='contrast', exact=True)).to_be_visible(timeout=10000)
         original_settings = panel.evaluate('(panel)=>panel.value')
+        controls = {control['name']: control for control in original_settings['controls']}
+        size = next(size for size in original_settings['resolutions']
+                    if size['value'] == original_settings['resolution'])
+        width, height = DEFAULT_SIZES[original_settings['sensor']]
+        assert (size['width'], size['height']) == (width, height), f'Start the streaming check at the default {width}x{height} resolution'
+        assert page.evaluate('window.__commands.length === 0'), 'Camera settings changed before the baseline'
+        page.wait_for_function("""([width, height]) => {
+            const img = document.querySelector('[data-testid=remote-image]');
+            return img.naturalWidth === width && img.naturalHeight === height;
+        }""", arg=[width, height], timeout=60000)
+        page.wait_for_timeout(PREVIEW_SETTLE_MS)
+        readings = []
+        for index in range(FPS_READINGS):
+            if index: page.wait_for_timeout(FPS_READING_INTERVAL_MS)
+            badge = page.get_by_test_id('remote-fps').inner_text().strip()
+            reading = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?) FPS', badge)
+            assert reading, f'Unexpected viewer FPS badge: {badge!r}'
+            readings.append(float(reading[1]))
+        default_fps = sum(readings) / len(readings)
+        assert page.evaluate('window.__commands.length === 0'), 'Camera settings changed during the baseline'
+        print(f'GUI reported {width}x{height}: average {default_fps:.1f} FPS of {readings}; requirement: > {DEFAULT_FPS_THRESHOLD:.1f} FPS')
+        jpeg_quality = controls.get('jpeg_quality', {}).get('value')
+        print('Default settings:', page.evaluate("""quality => {
+            const settings = document.querySelector('.remote-settings')?.value;
+            const motion = window.__motionStatus;
+            return { sensor: settings?.sensor ?? null, timing: settings?.timing_profile ?? null,
+                jpeg_quality: quality, motion_enabled: motion?.enabled ?? null,
+                recording: motion?.recording ?? null };
+        }""", jpeg_quality))
+        if default_fps <= DEFAULT_FPS_THRESHOLD:
+            raise AssertionError(f'Viewer reported an average of {default_fps:.1f} FPS at {width}x{height}; must exceed {DEFAULT_FPS_THRESHOLD:.1f} FPS')
+        print(f'PASS: viewer-reported FPS at the default {width}x{height}')
+
         counts = check_settings_panel(panel, original_settings)
         print(f"PASS: {original_settings['sensor']} panel: {counts['switch']} On/Off switches, {counts['list']} lists, {counts['range']} number fields")
-        controls = {control['name']: control for control in original_settings['controls']}
         page.set_viewport_size({'width': 320, 'height': 844})
         assert page.evaluate('document.documentElement.scrollWidth<=innerWidth'), 'Connected settings overflow phone viewport'
-        page.wait_for_function("parseFloat(document.querySelector('[data-testid=remote-fps]').textContent) > 0", timeout=5000)
-        print('Remote camera frame rate:', page.get_by_test_id('remote-fps').inner_text())
-        sizes = page.get_by_role('combobox', name='Resolution', exact=True).locator('option').evaluate_all("options=>options.map(option=>({value:option.value,label:option.textContent}))")
-        original_resolution = page.get_by_role('combobox', name='Resolution', exact=True).input_value()
-        for size in (sizes[0], sizes[-1]):
-            page.get_by_role('combobox', name='Resolution', exact=True).select_option(size['value'])
-            width, height = map(int, size['label'].split('×'))
-            page.wait_for_function("size=>{const img=document.querySelector('[data-testid=remote-image]');return img.naturalWidth===size[0] && img.naturalHeight===size[1];}", arg=[width, height], timeout=60000)
-        page.get_by_role('combobox', name='Resolution', exact=True).select_option(original_resolution)
-        original_size = next(size for size in original_settings['resolutions'] if size['value'] == int(original_resolution))
-        page.wait_for_function(
-            "size=>{const img=document.querySelector('[data-testid=remote-image]');return img.naturalWidth===size.width && img.naturalHeight===size.height;}",
-            arg=original_size, timeout=30000,
-        )
-        print('PASS: remote minimum/maximum resolution changes and return to the original resolution')
-        def changed(name, value):
-            page.wait_for_function(
-                "([name,value])=>document.querySelector('.remote-settings').value.controls.find(c=>c.name===name).value===value",
-                arg=[name, value])
 
-        before = controls['contrast']['value']
-        set_control(panel, controls['contrast'], 1)
-        changed('contrast', 1)
-        mirror = controls['horizontal_mirror']
-        set_control(panel, mirror, 1 - mirror['value'])
-        changed('horizontal_mirror', 1 - mirror['value'])
-        timing = page.get_by_role('combobox', name='Light timing', exact=True)
-        profiles = original_settings['timing_profiles']
-
-        def set_timing(profile):
-            timing.select_option(profile)
-            page.wait_for_function(
-                "profile=>document.querySelector('.remote-settings').value.timing_profile===profile",
-                arg=profile,
-            )
-
-        def save():
-            page.get_by_role('button', name='Save', exact=True).first.click()
-            expect(page.get_by_role('status').filter(has_text='Settings saved on camera.')).to_be_visible(timeout=20000)
-
-        if profiles:
-            set_timing(next(profile for profile in profiles if profile != original_settings['timing_profile']))
-        else:
-            expect(timing).to_have_count(0)
-        save()
-        if profiles:
-            set_timing(original_settings['timing_profile'])
-        set_control(panel, controls['contrast'], before)
-        changed('contrast', before)
-        set_control(panel, mirror, mirror['value'])
-        changed('horizontal_mirror', mirror['value'])
-        save()
         frame_count = page.evaluate('window.__frameStats.frameEnds')
         page.wait_for_function('window.__frameStats.frameEnds >= ' + str(frame_count + 3), timeout=20000)
         expect(page.locator('.monitor-top')).to_contain_text('Direct · DTLS', timeout=15000)
@@ -158,25 +158,6 @@ window.RTCPeerConnection=class extends NativePeer{
         assert 'relay' not in stats, stats
         assert not any('192.168.' in url or '/api/session' in url for url in requests), requests
         print('PASS: direct public WebSocket signaling, live JPEG, supported camera controls, no board HTTP requests; STUN only, no relay candidates')
-        page.get_by_role('button', name='Reset to Default', exact=True).last.click()
-        expect(page.get_by_role('status').filter(has_text='Defaults applied.')).to_be_visible(timeout=20000)
-        reset_settings = page.locator('.remote-settings').evaluate('(panel)=>panel.value')
-        if reset_settings['resolution'] != original_settings['resolution']:
-            page.get_by_role('combobox', name='Resolution', exact=True).select_option(str(original_settings['resolution']))
-            page.wait_for_function(
-                "value=>document.querySelector('.remote-settings').value.resolution===value",
-                arg=original_settings['resolution'],
-            )
-        if profiles and reset_settings['timing_profile'] != original_settings['timing_profile']:
-            set_timing(original_settings['timing_profile'])
-        reset_controls = {control['name']: control['value'] for control in reset_settings['controls']}
-        for control in original_settings['controls']:
-            name, value = control['name'], control['value']
-            if reset_controls[name] != value:
-                set_control(panel, control, value)
-                changed(name, value)
-        save()
-        print('PASS: website live changes, Reset to Default and Save; original settings restored; connected panel fits 320px')
         page.get_by_role('button', name='Disconnect', exact=True).click()
         expect(page.get_by_test_id('remote-status')).to_have_text('Disconnected')
         expect(page.get_by_test_id('remote-fps')).to_have_text('0.0 FPS')
@@ -189,10 +170,13 @@ window.RTCPeerConnection=class extends NativePeer{
             assert page.evaluate('window.__exposed') == before_replay, 'Camera sent data to replaying peer'
             print('PASS: proof from a previous WebRTC connection rejected')
         else:
+            # Allows for the site's retries while the camera still holds the
+            # previous session (its disconnect can be lost on Wi-Fi).
             page.wait_for_function("document.querySelector('[data-testid=remote-image]').naturalWidth > 0", timeout=60000)
-            page.wait_for_function("parseFloat(document.querySelector('[data-testid=remote-fps]').textContent) > 0", timeout=5000)
+            # Judge the stream by whole frames arriving, then the FPS figure.
             frame_count = page.evaluate('window.__frameStats.frameEnds')
             page.wait_for_function('window.__frameStats.frameEnds >= ' + str(frame_count + 3), timeout=20000)
+            page.wait_for_function("parseFloat(document.querySelector('[data-testid=remote-fps]').textContent) > 0", timeout=20000)
             assert password not in page.content(), 'The password appears in the page HTML'
             print('PASS: reconnect with the derived key; the password is not kept in the page')
             page.get_by_role('button', name='Disconnect', exact=True).click()

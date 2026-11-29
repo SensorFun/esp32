@@ -378,7 +378,8 @@ function defineElements() {
     clearIndex() {
       // names: every clip, newest first (null until loaded); details: the camera's
       // size, length and picture size per clip, fetched for the open day.
-      this.names = null; this.indexLoad = null; this.details = new Map(); this.infoPending = new Set();
+      this.names = null; this.indexLoad = null; this.details = new Map();
+      this.infoPending = []; this.infoUnavailable = new Set();
       this.day = null; this.active = ''; this.live = null; this.view = null; this.zoom = 1; this.center = null;
     }
     onVisibilityChange = () => { void this.keepScreenAwake(); };
@@ -432,7 +433,9 @@ function defineElements() {
       }
       else if (message.type === 'recording_index') this.indexArrived(message);
       else if (message.type === 'recording_info') {
-        for (const file of message.files || []) { this.details.set(file.name, file); this.infoPending.delete(file.name); }
+        for (const file of message.files || []) this.details.set(file.name, file);
+        for (const name of this.infoPending) if (!this.details.has(name)) this.infoUnavailable.add(name);
+        this.infoPending = [];
         if (this.list && !this.dialogOpen()) this.render();
       }
       else if (message.type === 'download') this.downloadStarted(message);
@@ -482,7 +485,7 @@ function defineElements() {
       // Forget details of clips that are gone or were still recording.
       const known = new Set(this.names);
       for (const [name, file] of this.details) if (!known.has(name) || file.recording || name === this.active) this.details.delete(name);
-      this.infoPending.clear();
+      this.infoUnavailable.clear();
       if (this.selected && !known.has(this.selected)) this.closeClip();
       const days = this.days();
       if (!days.some(day => day.key === this.day)) this.day = days[0]?.key ?? null;
@@ -503,12 +506,11 @@ function defineElements() {
         .sort((a, b) => (a.key === '') - (b.key === '') || b.key.localeCompare(a.key));
     }
     requestDetails(names) {
-      const missing = names.filter(name => !this.details.has(name) && !this.infoPending.has(name));
-      for (let i = 0; i < missing.length; i += 25) {
-        const batch = missing.slice(i, i + 25);
-        for (const name of batch) this.infoPending.add(name);
-        command(this, { op: 'recording_info', names: batch });
-      }
+      // One batch in flight keeps a busy day's clip list from filling the
+      // camera's command queue and blocking controls such as Stop recording.
+      if (this.infoPending.length) return;
+      this.infoPending = names.filter(name => !this.details.has(name) && !this.infoUnavailable.has(name)).slice(0, 25);
+      if (this.infoPending.length) command(this, { op: 'recording_info', names: this.infoPending });
     }
     stillRecording(name) { return name === this.active || name === this.live?.name || Boolean(this.details.get(name)?.recording); }
     updateRecordingActions() {

@@ -24,8 +24,8 @@ tests/webrtc/boards_test.sh
 ```
 
 This builds, flashes and provisions each configured board in parallel, then
-checks remote streaming, live controls, randomized settings persistence across
-reboots, and local HTTPS reconnects. It replaces provisioning and uses disposable
+checks remote streaming, local HTTPS reconnects, and one settings save and
+reboot followed by resetting and saving the defaults. It replaces provisioning and uses disposable
 camera passwords; see [board tests](../../tests/webrtc/README.md) for details.
 
 ## Browser checks

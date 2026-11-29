@@ -24,7 +24,7 @@ export class Signaling {
         if (message.type === 'joined') { this.joined = true; return; }
         if (message.type === 'customized') {
           const errors = { busy: 'Camera is already in use.', password_not_configured: 'Set the camera password during setup first.', authentication_rate_limited: 'Too many login attempts; wait 30 seconds.' };
-          if (errors[message.data]) throw Error(errors[message.data]);
+          if (errors[message.data]) throw Object.assign(Error(errors[message.data]), { code: message.data });
           if (typeof message.data !== 'string' || !message.data.startsWith('{')) return;
           message = JSON.parse(message.data);
           if (message.type !== 'ready') return;
