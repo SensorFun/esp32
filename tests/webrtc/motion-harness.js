@@ -12,7 +12,7 @@
     { name: 'record', label: 'Record to SD card', group: 'recording', type: 'boolean', help: 'Store clips.' },
     { name: 'post_seconds', label: 'Keep recording', group: 'recording', type: 'number', unit: 's', min: 1, max: 300, step: 1, help: 'After motion stops.' },
   ];
-  const defaults = { enabled: false, method: 'optical_flow', min_speed: 2.5, cell: 8, blur: 1, trigger_seconds: 1, record: true, post_seconds: 10 };
+  const defaults = { enabled: false, method: 'optical_flow', min_speed: 2.5, cell: 8, blur: 1, trigger_seconds: 1, record: true, post_seconds: 5 };
   const state = { values: { ...defaults, enabled: true }, commands: [], clip: null, files: [], chunkDelay: 120 };
   const sd = { state: 'mounted', total_mb: 30436, free_mb: 29001 };
   const views = () => [...document.querySelectorAll('sensorfan-motion-settings, sensorfan-recordings, sensorfan-motion-overlay')];

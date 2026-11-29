@@ -602,7 +602,7 @@ with sync_playwright() as p:
         recording.get_by_role('button', name='Save', exact=True).click()
         expect(recording.get_by_text('Recording settings saved on camera.', exact=True)).to_be_visible()
         applied = page.evaluate("motionHarness.state.commands.filter(c=>c.op==='motion_apply').at(-1).settings")
-        assert applied == {'record': True, 'post_seconds': 10}, applied
+        assert applied == {'record': True, 'post_seconds': 5}, applied
         warning = recording.get_by_text("No SD card inserted. The camera can't record clips right now.", exact=True)
         expect(warning).to_be_hidden()
         page.evaluate("motionHarness.status({sd: {state: 'absent'}, enabled: false, recording: false})")
