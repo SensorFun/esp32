@@ -649,7 +649,7 @@ void worker(common::Application &app) {
     size_t offset = 0;
     uint32_t sequence = 0;
     int64_t capture_stalled_since = 0;
-    int64_t next_status = 0;
+    int64_t next_status = 0, reboot_at = 0;
     bool sntp_started = false;
     uint32_t queue_full_seen = camera_transport_queue_full();
     int64_t next_transport_report = 0;
@@ -709,6 +709,11 @@ void worker(common::Application &app) {
     };
     int64_t next_app = 0;
     for (;;) {
+        if (reboot_at && esp_timer_get_time() >= reboot_at) {
+            ESP_LOGI(TAG, "Reboot requested by an authenticated viewer");
+            recorder_pause(true);  // Finalize any open SD clip before restarting.
+            esp_restart();
+        }
         if (camera_ready && capture_fault && esp_timer_get_time() >= next_recovery) {
             // A faulted camera holds no framebuffer: the stall that caused it
             // had none, and capture stays off while faulted.
@@ -808,7 +813,7 @@ void worker(common::Application &app) {
                 timing.loop_us += esp_timer_get_time() - started;
                 ++timing.passes;
             }
-            if (!commands.empty()) {
+            if (!reboot_at && !commands.empty()) {
                 cJSON *request = cJSON_Parse(commands.front().c_str());
                 commands.pop_front();
                 // Read-only requests keep the frame being sent. The viewer asks
@@ -859,6 +864,13 @@ void worker(common::Application &app) {
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "recording_download")) start_transfer(request);
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "recording_cancel")) stop_transfer();
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "crash_summary")) send_crash_summary(request);
+                    else if (cJSON_IsString(op) && !strcmp(op->valuestring, "reboot")) {
+                        cJSON *status = cJSON_CreateObject();
+                        cJSON_AddStringToObject(status, "type", "reboot");
+                        send_text(status);
+                        // Let the peer loop send the acknowledgement first.
+                        reboot_at = esp_timer_get_time() + 500000;
+                    }
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "recording_playback")) {
                         playback_active = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(request, "active"));
                         pause_media(playback_active || transfer.active());

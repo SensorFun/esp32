@@ -7,8 +7,8 @@ class CameraLogs extends HTMLElement {
       *{box-sizing:border-box}section{padding:18px;background:#17201a;border:1px solid #2a352c;border-radius:8px;min-width:0}
       h2{font-size:20px;margin:0 0 12px}button{font:inherit;min-height:44px;padding:10px 16px;background:#00d4cb;color:#07302c;border:0;border-radius:6px;cursor:pointer}button:disabled{opacity:.5;cursor:default}.actions{display:flex;flex-wrap:wrap;gap:12px}button.clear{background:transparent;color:#d8e8cb;border:1px solid #4a5a4c}
       pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:360px;overflow:auto;font:13px/1.6 monospace;min-width:0}
-      p{line-height:1.5;color:#b7c9ab}button:focus-visible{outline:2px solid white;outline-offset:3px}
-    </style><section><h2>Diagnostics</h2><p>Recent main events from this boot. Updates while connected.</p><div class="actions"><button type="button">Download logs</button><button type="button" class="core" disabled>Download crash summary</button><button type="button" class="clear">Clear logs</button></div><p class="core-status" role="status"></p><p role="status" class="connection-status">Connect a camera to view logs.</p><pre aria-label="Camera diagnostic events"></pre></section>`;
+      p{line-height:1.5;color:#b7c9ab}.reboot-status:empty{display:none}button:focus-visible{outline:2px solid white;outline-offset:3px}
+    </style><section><h2>Diagnostics</h2><p>Recent main events from this boot. Updates while connected.</p><div class="actions"><button type="button">Download logs</button><button type="button" class="core" disabled>Download crash summary</button><button type="button" class="clear">Clear logs</button><button type="button" class="reboot" disabled>Reboot camera</button></div><p class="core-status" role="status"></p><p class="reboot-status" role="status"></p><p role="status" class="connection-status">Connect a camera to view logs.</p><pre aria-label="Camera diagnostic events"></pre></section>`;
     this.shadowRoot.querySelector('button').onclick = () => {
       const report = ['Camera diagnostics', `Exported ${new Date().toISOString()}`, ...this.lines].join('\n');
       const url = URL.createObjectURL(new Blob([report], { type: 'text/plain' }));
@@ -17,6 +17,7 @@ class CameraLogs extends HTMLElement {
     };
     this.shadowRoot.querySelector('.core').onclick = () => this.downloadCore();
     this.shadowRoot.querySelector('.clear').onclick = () => this.clear();
+    this.shadowRoot.querySelector('.reboot').onclick = () => this.reboot();
   }
   // Clears this page and, when connected, the camera's event history too.
   clear() {
@@ -34,6 +35,19 @@ class CameraLogs extends HTMLElement {
     this.dispatchEvent(new CustomEvent('camera-command', { detail, bubbles: true, composed: true }));
   }
   coreStatus(text) { this.shadowRoot.querySelector('.core-status').textContent = text; }
+  rebootStatus(text) { this.shadowRoot.querySelector('.reboot-status').textContent = text; }
+  reboot() {
+    if (!this.online || this.rebootPending) return;
+    this.rebootPending = true;
+    this.shadowRoot.querySelector('.reboot').disabled = true;
+    this.rebootStatus('Requesting camera reboot…');
+    this.rebootTimer = setTimeout(() => {
+      this.rebootPending = false;
+      this.shadowRoot.querySelector('.reboot').disabled = !this.online;
+      this.rebootStatus('Camera has not disconnected. Check the connection and retry if needed.');
+    }, 15000);
+    this.send({ op: 'reboot' });
+  }
   // The raw core dump holds task stacks with keys, passwords and addresses, so
   // the camera only sends a text summary: task, exception and code addresses.
   finishCore(message) {
@@ -53,12 +67,18 @@ class CameraLogs extends HTMLElement {
     this.send({ op: 'crash_summary', request_id: this.coreRequest });
   }
   connectedCallback() { this.timer = setInterval(() => this.poll(), 2500); }
-  disconnectedCallback() { clearInterval(this.timer); clearTimeout(this.coreTimer); }
+  disconnectedCallback() { clearInterval(this.timer); clearTimeout(this.coreTimer); clearTimeout(this.rebootTimer); }
   set connected(value) {
     if (!value && this.corePending) this.finishCore('Connection lost. Reconnect and retry the crash summary.');
     this.online = value;
     this.clearing = false;
     this.shadowRoot.querySelector('.core').disabled = !value;
+    this.shadowRoot.querySelector('.reboot').disabled = !value || Boolean(this.rebootPending);
+    if (!value && this.rebootPending) {
+      clearTimeout(this.rebootTimer);
+      this.rebootPending = false;
+      this.rebootStatus('Camera disconnected after the reboot request. Reconnect when it is back online.');
+    } else if (value) this.rebootStatus('');
     this.shadowRoot.querySelector('.connection-status').textContent = value ? 'Waiting for recent events…' : 'Disconnected. Displayed events are retained in this page.';
     if (value) { this.cursor = 0; this.recordBrowser("Camera connection authenticated"); this.poll(); }
   }
@@ -73,6 +93,10 @@ class CameraLogs extends HTMLElement {
   }
   reset() { if (this.online) this.recordBrowser('Camera connection closed. Final device events may be unavailable.'); this.connected = false; }
   handle(data) {
+    if (data.type === 'reboot' && this.rebootPending) {
+      this.rebootStatus('Camera is restarting…');
+      return;
+    }
     if (data.type === 'crash_summary') {
       if (!this.corePending || data.request_id !== this.coreRequest) return;
       if (data.error || typeof data.text !== 'string') { this.finishCore(data.error || 'Invalid crash summary response.'); return; }
