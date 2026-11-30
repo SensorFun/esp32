@@ -159,6 +159,7 @@ export function RemoteCamera({ onSessionState }) {
             // Straight to the panel: React could batch a save reply with the
             // heartbeat's refresh and drop the reply's "saved" notice.
             if (settingsPanel.current) settingsPanel.current.settings = message;
+            motionPanel.current?.handle(message);
             setSettings(message);
           }
           else if (session.authenticated && message.type === 'error') { setStatus(message.error); if (settingsPanel.current) settingsPanel.current.error = message.error; }

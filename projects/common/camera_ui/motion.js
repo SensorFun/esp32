@@ -126,7 +126,8 @@ const STYLE = `
 // more get a 10-step slider (11 evenly spaced stops on the field's step grid)
 // beside an exact number field.
 function decimals(step) { const text = String(step); return text.includes('.') ? text.length - text.indexOf('.') - 1 : 0; }
-function onGrid(value, min, step) { return Number((min + Math.round((value - min) / step) * step).toFixed(decimals(step))); }
+function onGrid(value, min, step) { return Number((min + Math.round((value - min) / step) * step).toFixed(Math.max(decimals(min), decimals(step)))); }
+function scaleSpeed(value, scale) { return Number((value * scale).toFixed(8)); }
 function numberChoices(field) {
   const count = Math.round((field.max - field.min) / field.step) + 1;
   if (field.max_reason || count > 11) return null;  // A camera-computed maximum keeps the number field.
@@ -157,19 +158,41 @@ function defineElements() {
     get panel() { return PANELS[this.getAttribute('group')] || PANELS.detection; }
     fields() { const group = this.getAttribute('group'); return (this.description?.fields || []).filter(field => !group || field.group === group); }
     shows(group) { const own = this.getAttribute('group'); return !own || own === group; }
+    speedScale(field, width = this.captureWidth) { return field.name === 'speed' && field.unit === '%/s' && width ? width / 100 : 1; }
+    displayField(field) {
+      if (field.name !== 'speed' || field.unit !== '%/s' || !this.captureWidth) return field;
+      const scale = this.speedScale(field);
+      return { ...field, min: scaleSpeed(field.min, scale), max: scaleSpeed(field.max, scale),
+        step: scaleSpeed(field.step, scale), unit: 'px/s', help: 'Minimum movement in pixels per second at the camera’s capture resolution.' };
+    }
+    setCaptureWidth(width) {
+      if (!Number.isFinite(width) || width <= 0 || width === this.captureWidth) return false;
+      const before = this.captureWidth;
+      this.captureWidth = width;
+      this.updateSpeed?.(before || 0);
+      return true;
+    }
     // Every valid field's current value; invalid ones keep the camera's value.
     collect() {
       const form = this.shadowRoot.querySelector('form'), settings = {};
       for (const field of this.fields()) {
         const control = form.elements[field.name];
         if (!control || (field.type === 'number' && (!control.checkValidity() || control.value === ''))) continue;
-        settings[field.name] = field.type === 'boolean' ? control.checked : field.type === 'select' ? field.options[Number(control.value)].value : Number(control.value);
+        const scale = this.speedScale(field);
+        settings[field.name] = field.type === 'boolean' ? control.checked : field.type === 'select' ? field.options[Number(control.value)].value :
+          scale === 1 ? Number(control.value) : onGrid(Number(control.value) / scale, field.min, field.step);
       }
       return settings;
     }
-    reset() { this.description = null; this.status = null; this.analysisSize = null; this.dirty = false; this.pending = false; this.hidden = true; this.shadowRoot.innerHTML = ''; }
+    reset() { this.description = null; this.status = null; this.analysisSize = null; this.captureWidth = 0; this.hasCaptureSize = false; this.updateSpeed = null; this.dirty = false; this.pending = false; this.hidden = true; this.shadowRoot.innerHTML = ''; }
     handle(message) {
-      if (message.type === 'motion') {
+      if (message.type === 'settings') {
+        const size = message.resolutions?.find(item => item.value === (message.capture_resolution ?? message.resolution));
+        if (size) {
+          this.hasCaptureSize = true;
+          if (this.setCaptureWidth(size.width)) this.renderStatus();
+        }
+      } else if (message.type === 'motion') {
         this.description = message;
         this.hidden = false;
         const idle = 'Changes apply right away. Select Save to keep them after reboot.';
@@ -182,6 +205,9 @@ function defineElements() {
         this.render(message.saved ? this.panel.saved : idle);
       } else if (message.type === 'motion_status') {
         this.status = message;
+        // The normalized-speed firmware analyzes at one eighth of capture size.
+        if (!this.hasCaptureSize && message.grid_cols && message.analysis_width)
+          this.setCaptureWidth(message.analysis_width * 8);
         // The camera offers only the grids its resolution can give: fetch the
         // choices again when the analysis size changes.
         const size = message.analysis_width ? `${message.analysis_width}x${message.analysis_height}` : null;
@@ -230,9 +256,15 @@ function defineElements() {
       if (this.shows('detection')) {
         if (s.analysis_suspended) pills.push(['Motion analysis paused during manual recording', '']);
         else if (!s.enabled) pills.push(['Detection off', '']);
-        // Firmware with a column grid reports speed in percent of the picture
-        // width per second; older firmware reports analysis pixels per second.
-        else pills.push([s.motion ? 'Motion detected' : 'No motion', s.motion ? 'on' : ''], [`Moving area ${(s.area ?? 0).toFixed(1)}%`, ''], [`Speed ${(s.speed ?? 0).toFixed(1)} ${s.grid_cols ? '%/s' : 'px/s'}`, ''], [`${(s.fps ?? 0).toFixed(1)} analyses/s`, '']);
+        else {
+          pills.push([s.motion ? 'Motion detected' : 'No motion', s.motion ? 'on' : ''], [`Moving area ${(s.area ?? 0).toFixed(1)}%`, '']);
+          // Older firmware already reports speed in analysis pixels per second.
+          if (!s.grid_cols || this.captureWidth) {
+            const speed = (s.speed ?? 0) * (s.grid_cols ? this.captureWidth / 100 : 1);
+            pills.push([`Speed ${speed.toFixed(1)} px/s`, '']);
+          }
+          pills.push([`${(s.fps ?? 0).toFixed(1)} analyses/s`, '']);
+        }
         if (s.analysis_width && s.analysis_height) pills.push([`Analysis ${s.analysis_width} × ${s.analysis_height} px`, '']);
         if (s.grid_cols && s.grid_rows) pills.push([`Grid ${s.grid_cols} × ${s.grid_rows}`, '']);
         if (s.grid_capped) notes.push(`Your saved grid needs a higher camera resolution; using ${s.grid_cols} × ${s.grid_rows} until then`);
@@ -278,7 +310,9 @@ function defineElements() {
       const sets = {};
       const single = Boolean(this.getAttribute('group'));
       if (single) groups.classList.add('fields');
-      for (const field of this.fields()) {
+      this.updateSpeed = null;
+      for (const original of this.fields()) {
+        let field = this.displayField(original);
         if (single && !sets[field.group]) sets[field.group] = groups;
         if (!sets[field.group]) {
           const set = document.createElement('fieldset');
@@ -286,9 +320,20 @@ function defineElements() {
           const fields = document.createElement('div'); fields.className = 'fields';
           set.append(legend, fields); groups.append(set); sets[field.group] = fields;
         }
-        const value = description.values[field.name];
+        const stored = description.values[field.name];
+        const scale = this.speedScale(original);
+        const value = scale === 1 ? stored : scaleSpeed(stored, scale);
         const label = document.createElement('label');
         let control;
+        const fillNumericChoices = () => {
+          control.replaceChildren();
+          for (const choice of numberChoices(field)) {
+            const option = document.createElement('option');
+            option.value = String(choice);
+            option.textContent = field.unit ? `${choice} ${field.unit}` : String(choice);
+            control.append(option);
+          }
+        };
         if (field.type === 'boolean') {
           label.className = 'toggle';
           control = document.createElement('input'); control.type = 'checkbox'; control.checked = Boolean(value);
@@ -305,7 +350,7 @@ function defineElements() {
             // Few values: a list of them, as camera settings do.
             label.className = 'field-row select-row';
             control = document.createElement('select');
-            for (const choice of numberChoices(field)) { const item = document.createElement('option'); item.value = String(choice); item.textContent = field.unit ? `${choice} ${field.unit}` : String(choice); control.append(item); }
+            fillNumericChoices();
             control.value = String(value);
           } else {
             // Many values: a 10-step slider beside the exact number, as camera settings do.
@@ -332,7 +377,21 @@ function defineElements() {
         control.name = field.name;
         control.setAttribute('aria-label', field.label);
         if (field.name === 'record') control.setAttribute('aria-describedby', 'recording-warning');
-        if (field.help) { const help = document.createElement('small'); help.textContent = field.help; label.append(help); }
+        if (field.help) { const help = document.createElement('small'); help.className = 'help'; help.textContent = field.help; label.append(help); }
+        if (original.name === 'speed' && original.unit === '%/s' && original.type === 'number') {
+          this.updateSpeed = previousWidth => {
+            const current = control.value;
+            const previousScale = this.speedScale(original, previousWidth);
+            field = this.displayField(original);
+            if (control.type === 'number') {
+              control.min = field.min; control.max = field.max; control.step = field.step;
+              label.querySelector('.unit').textContent = field.unit;
+            } else fillNumericChoices();
+            control.value = current === '' ? '' : scaleSpeed(Number(current) / previousScale, this.speedScale(original));
+            if (field.help) label.querySelector('.help').textContent = field.help;
+            control.dispatchEvent(new Event('sync'));
+          };
+        }
         if (field.max_reason) {
           // The camera computes this maximum; it follows resolution and memory.
           const limit = document.createElement('small'); limit.className = 'limit'; limit.dataset.reason = field.max_reason;

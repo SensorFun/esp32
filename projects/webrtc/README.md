@@ -297,8 +297,9 @@ If the reservation fails, the camera logs the failure and can still record.
     least 5 analysis pixels, so 8 columns need 320 × 240, 16 need 640 × 480 and 32 need
     1280 wide. At a smaller resolution the largest grid that fits is used; the tab
     shows the grid in use (such as **Grid 8 × 6**) and says when it is capped.
-  - **Minimum speed** is a percentage of the picture width per second (default 5 %/s,
-    which is 4 analysis px/s at 640 × 480). The detector converts it using the measured
+  - **Minimum speed** is shown in capture pixels per second. The camera stores
+    it as a percentage of the picture width per second (5 %/s by default, shown as
+    32 px/s at 640 × 480). The detector converts it using the measured
     time between analysed frames, so the achieved analysis rate does not change
     sensitivity. A cell must also shift at least 0.6 analysis pixels between analysed
     frames because sensor noise is per pixel and per frame.
@@ -306,8 +307,8 @@ If the reservation fails, the camera logs the failure and can still record.
     cell side, so it scales with the grid and the resolution.
 
   Motion is reported when **Moving area** percent of cells move (1-30%). Flat cells
-  below **Minimum texture** are ignored. The speed shown while detecting is also in
-  % of the picture width per second. **Method** lists the available detectors;
+  below **Minimum texture** are ignored. Live speed is also shown in capture
+  pixels per second. **Method** lists the available detectors;
   optical flow is the first. Settings saved by firmware from before the relative grid
   (`cell`, `min_speed`, `blur`, in analysis pixels) are not carried over; those boards
   start with the defaults above.

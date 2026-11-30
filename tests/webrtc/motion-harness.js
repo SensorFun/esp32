@@ -92,8 +92,13 @@
       const preview = document.querySelector('[data-testid=remote-image], #preview');
       preview.src = URL.createObjectURL(new Blob([frames[3]], { type: 'image/jpeg' }));
       await new Promise(resolve => { preview.onload = resolve; });
+      this.capture(640, 480);
       answer({ op: 'motion_get' });
       answer({ op: 'recordings' });
+    },
+    capture(width, height) {
+      deliver({ type: 'settings', resolution: 1, capture_resolution: 2,
+        resolutions: [{ value: 1, width: 160, height: 120 }, { value: 2, width, height }] });
     },
     status(extra = {}) {
       // 20 x 15 cells; a 4 x 3 block near the centre moves.
