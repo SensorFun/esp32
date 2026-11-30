@@ -23,6 +23,10 @@ void recorder_manual_feed(const camera_fb_t *frame);
 cJSON *recorder_list(int offset);
 cJSON *recorder_index(int offset);
 cJSON *recorder_info(const cJSON *names);
+// Queue one preview read on the recorder task. A non-null
+// return is an immediate reply if the request could not be queued.
+cJSON *recorder_thumbnail(const cJSON *request);
+cJSON *recorder_thumbnail_reply();
 // Returns an error message, or nullptr once deleted.
 const char *recorder_delete(const char *name);
 // Opens a finished clip for reading. Returns an error message or nullptr.

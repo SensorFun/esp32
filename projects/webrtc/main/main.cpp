@@ -871,6 +871,7 @@ void worker(common::Application &app) {
                     }
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "time")) set_clock(request);
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "recording_download")) start_transfer(request);
+                    else if (cJSON_IsString(op) && !strcmp(op->valuestring, "recording_thumbnail")) send_text(recorder_thumbnail(request));
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "recording_cancel")) stop_transfer();
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "crash_summary")) send_crash_summary(request);
                     else if (cJSON_IsString(op) && !strcmp(op->valuestring, "reboot")) {
@@ -903,6 +904,10 @@ void worker(common::Application &app) {
                 }
             }
             const bool viewer = channel_ready && peer_auth.allowed();
+            if (cJSON *thumbnail = recorder_thumbnail_reply()) {
+                if (viewer) send_text(thumbnail);
+                else cJSON_Delete(thumbnail);
+            }
             if (play_mode && !viewer) set_play_mode(false, "viewer connection closed");
             else if (play_mode && esp_timer_get_time() - activity > PLAY_MODE_SILENT_US) set_play_mode(false, "viewer stopped responding");
             if (!capture_fault) fault_reported = false;

@@ -448,6 +448,19 @@ function defineElements() {
       // camera's video. Changes while hidden mark the list stale instead.
       this.stale = false;
       this.recording = false; this.formatting = false; this.manual = null; this.manualPending = false; this.manualError = '';
+      this.thumbnails = new Map();
+      this.thumbnailRows = new Map();
+      this.thumbnailVisible = new Set();
+      this.thumbnailId = 0;
+      this.thumbnailObserver = new IntersectionObserver(entries => {
+        for (const entry of entries) {
+          const name = entry.target.dataset.thumbnail;
+          if (entry.target !== this.thumbnailRows.get(name)?.parentElement) continue;
+          if (entry.isIntersecting) this.thumbnailVisible.add(name);
+          else this.thumbnailVisible.delete(name);
+        }
+        this.requestThumbnail();
+      });
       this.clearIndex();
     }
     clearIndex() {
@@ -475,7 +488,11 @@ function defineElements() {
     // Reloads the list now if the tab is visible, otherwise when it is shown.
     refresh() { if (this.visible()) { this.stale = false; this.request(); } else this.stale = true; }
     onTabChange = () => {
-      if (this.visible()) { if (this.stale && this.list) this.refresh(); return; }
+      if (this.visible()) {
+        if (this.stale && this.list) this.refresh();
+        else this.requestThumbnail();
+        return;
+      }
       if (!this.selected && !this.player) return;
       this.closeClip();
       if (this.list && !this.dialogOpen()) this.render();
@@ -493,6 +510,8 @@ function defineElements() {
       if (this.transfer) command(this, { op: 'recording_cancel' });
       this.finishTransfer();
       this.stopPlayer();
+      this.clearThumbnails();
+      this.thumbnailObserver.disconnect();
     }
     async keepScreenAwake() {
       const transfer = this.transfer;
@@ -520,6 +539,8 @@ function defineElements() {
       this.stale = false;
       this.list = null; this.cache = null; this.selected = null; this.recording = false; this.formatting = false;
       this.manual = null; this.manualPending = false; this.manualError = '';
+      this.clearThumbnails();
+      this.thumbnailObserver.disconnect();
       this.clearIndex();
       this.hidden = true; this.shadowRoot.innerHTML = '';
     }
@@ -545,6 +566,7 @@ function defineElements() {
         if (this.list && !this.dialogOpen()) this.render();
       }
       else if (message.type === 'download') this.downloadStarted(message);
+      else if (message.type === 'recording_thumbnail') this.thumbnailArrived(message);
       else if (message.type === 'motion_status' || message.type === 'manual_recording') {
         const wasManual = this.manual && this.manual !== 'idle';
         this.manual = message.manual_recording ?? this.manual;
@@ -561,6 +583,7 @@ function defineElements() {
           this.refresh();
           setTimeout(() => this.say(message.format_result), 300);
         } else if (this.list && message.sd && message.sd.state !== this.list.sd?.state) {
+          this.clearThumbnails();
           this.list.sd = message.sd;
           const card = this.shadowRoot.querySelector('.card');
           if (card) card.textContent = cardText(message.sd);
@@ -591,6 +614,7 @@ function defineElements() {
       // Forget details of clips that are gone or were still recording.
       const known = new Set(this.names);
       for (const [name, file] of this.details) if (!known.has(name) || file.recording || name === this.active) this.details.delete(name);
+      for (const name of this.thumbnails.keys()) if (!known.has(name)) this.dropThumbnail(name);
       this.infoUnavailable.clear();
       if (this.selected && !known.has(this.selected)) this.closeClip();
       const days = this.days();
@@ -620,6 +644,52 @@ function defineElements() {
       this.infoPending = names.filter(name => !this.details.has(name) && !this.infoUnavailable.has(name)).slice(0, 10);
       if (this.infoPending.length) command(this, { op: 'recording_info', names: this.infoPending });
     }
+    dropThumbnail(name) {
+      const url = this.thumbnails.get(name);
+      if (url) URL.revokeObjectURL(url);
+      this.thumbnails.delete(name);
+    }
+    clearThumbnails() {
+      clearTimeout(this.thumbnailPending?.timer);
+      this.thumbnailPending = null;
+      for (const name of this.thumbnails.keys()) this.dropThumbnail(name);
+      for (const image of this.thumbnailRows.values()) {
+        image.hidden = true;
+        image.removeAttribute('src');
+      }
+      this.thumbnailVisible.clear();
+    }
+    requestThumbnail() {
+      if (!this.list?.thumbnails || !this.visible() || this.thumbnailPending || this.formatting ||
+          this.transfer || this.playMode) return;
+      const name = [...this.thumbnailVisible].find(name => !this.thumbnails.has(name) && !this.stillRecording(name));
+      if (!name) return;
+      const id = ++this.thumbnailId;
+      this.thumbnailPending = { id, name, timer: setTimeout(() => this.thumbnailArrived({ id, name }), 8000) };
+      command(this, { op: 'recording_thumbnail', id, name });
+    }
+    thumbnailArrived({ id, name, jpeg }) {
+      const pending = this.thumbnailPending;
+      if (pending?.id !== id || pending.name !== name) return;
+      clearTimeout(pending.timer);
+      this.thumbnailPending = null;
+      let url = null;
+      if (typeof jpeg === 'string' && jpeg.length <= 5464) {
+        try {
+          const bytes = Uint8Array.from(atob(jpeg), char => char.charCodeAt(0));
+          if (bytes.length <= 4096 && bytes[0] === 0xff && bytes[1] === 0xd8)
+            url = URL.createObjectURL(new Blob([bytes], { type: 'image/jpeg' }));
+        } catch { /* The clip remains playable if the preview couldn't be decoded. */ }
+      }
+      const known = this.names ?? (this.list?.files || []).map(file => file.name);
+      if (known.includes(name)) {
+        if (this.thumbnails.size >= 64) this.dropThumbnail(this.thumbnails.keys().next().value);
+        this.thumbnails.set(name, url);
+        const image = this.thumbnailRows.get(name);
+        if (image && url) { image.src = url; image.hidden = false; }
+      } else if (url) URL.revokeObjectURL(url);
+      this.requestThumbnail();
+    }
     stillRecording(name) { return name === this.active || name === this.live?.name || Boolean(this.details.get(name)?.recording); }
     updateRecordingActions() {
       const record = this.shadowRoot.querySelector('.record');
@@ -640,6 +710,7 @@ function defineElements() {
       dialog.onclose = () => {
         if (dialog.returnValue === 'format') {
           this.formatting = true;
+          this.clearThumbnails();
           this.closeClip(); this.cache = null;
           command(this, { op: 'sd_format' });
           this.render();
@@ -1031,6 +1102,9 @@ function defineElements() {
     render() {
       const list = this.list;
       if (!list) return;
+      this.thumbnailObserver.disconnect();
+      this.thumbnailRows.clear();
+      this.thumbnailVisible.clear();
       const focused = this.shadowRoot.activeElement?.dataset?.focus;
       const center = this.center ?? this.visibleCenter();
       this.center = null;
@@ -1055,6 +1129,9 @@ function defineElements() {
         li{border:1px solid #2a352c;border-radius:8px;background:#121a15;overflow:hidden}li.selected{border-color:#00d4cb}li.muted{padding:12px 14px}
         button.clip{display:grid;gap:2px;width:100%;text-align:left;background:transparent;color:inherit;font-weight:400;border:none;border-radius:0;padding:10px 14px}
         button.clip:hover{background:#17221b}li.selected button.clip{background:#10302c}button.clip strong{font-weight:600;overflow-wrap:anywhere}
+        button.clip.with-thumbnail{grid-template-columns:76px minmax(0,1fr);column-gap:12px;align-items:center}
+        .thumbnail{grid-row:span 2;display:grid;place-items:center;width:76px;height:56px;border-radius:4px;background:#0a110d;overflow:hidden}
+        .thumbnail img{width:100%;height:100%;object-fit:contain}
         .badge{display:inline-block;margin-left:8px;font-size:12px;border-radius:999px;padding:2px 8px;border:1px solid #8c2f2f;color:#ffb1a6}
         .transfer{display:grid;gap:8px;margin:0 0 16px}
         .clip-bar{display:grid;gap:10px;margin:0 0 14px;padding:12px 14px;border:1px solid #00d4cb;border-radius:8px;background:#0a110d;container-type:inline-size}.clip-bar .transfer{margin:0}
@@ -1115,6 +1192,16 @@ function defineElements() {
       for (const name of day?.names.slice().reverse() || []) {
         const item = document.createElement('li');
         const row = document.createElement('button'); row.type = 'button'; row.className = 'clip'; row.dataset.focus = `row:${name}`;
+        if (list.thumbnails) {
+          row.classList.add('with-thumbnail');
+          const box = document.createElement('span'); box.className = 'thumbnail'; box.dataset.thumbnail = name;
+          const image = document.createElement('img'); image.alt = ''; image.decoding = 'async';
+          const url = this.thumbnails.get(name);
+          image.hidden = !url;
+          if (url) image.src = url;
+          box.append(image); row.append(box);
+          this.thumbnailRows.set(name, image);
+        }
         const title = document.createElement('strong'); title.textContent = this.clipTitle(name);
         if (this.stillRecording(name)) { const badge = document.createElement('span'); badge.className = 'badge'; badge.textContent = 'Recording'; title.append(badge); }
         const details = document.createElement('span'); details.className = 'muted'; details.textContent = this.clipDetails(name);
@@ -1132,6 +1219,7 @@ function defineElements() {
         items.append(empty);
       }
       panel.append(items);
+      for (const image of this.thumbnailRows.values()) this.thumbnailObserver.observe(image.parentElement);
       // The selected clip's own transfer shows in its bar.
       if (this.transfer?.name === this.selected) root.querySelector('.clip-bar')?.prepend(root.querySelector('.transfer'));
       if (this.transfer) this.progress();

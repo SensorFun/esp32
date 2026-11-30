@@ -715,6 +715,14 @@ with sync_playwright() as p:
         expect(rows.nth(1)).to_contain_text('0:03 · 320 × 240')
         for row in rows.all():
             assert row.bounding_box()['height'] >= 44
+        page.wait_for_function("() => document.querySelector('sensorfan-recordings').names !== null")
+        preview_row = rows.nth(1)
+        preview_row.scroll_into_view_if_needed()
+        image = preview_row.locator('.thumbnail img')
+        expect(image).to_be_visible()
+        image.evaluate('(image) => image.decode()')
+        assert image.evaluate('(image) => image.naturalWidth') == 80
+        assert page.evaluate("!motionHarness.state.commands.some(c=>c.op==='recording_download'||c.op==='play_mode')")
         # Nothing selected yet: no controls. Selecting a row shows one set.
         expect(recordings.get_by_role('button', name='Play', exact=True)).to_have_count(0)
         rows.nth(2).click()

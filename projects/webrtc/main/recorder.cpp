@@ -4,6 +4,7 @@
 #include "avi_writer.h"
 #include "clip_index.h"
 #include "pre_roll.h"
+#include "recording_thumbnail.h"
 #include "sd_card.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -12,6 +13,7 @@
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "mbedtls/base64.h"
 #include <algorithm>
 #include <atomic>
 #include <cctype>
@@ -19,6 +21,7 @@
 #include <ctime>
 #include <dirent.h>
 #include <fcntl.h>
+#include <memory>
 #include <string>
 #include <strings.h>
 #include <sys/stat.h>
@@ -46,6 +49,7 @@ struct Frame {
 };
 
 QueueHandle_t queue;
+QueueHandle_t thumbnail_requests, thumbnail_replies;
 SemaphoreHandle_t sd_lock;   // Serializes mount changes with list/delete/open.
 SemaphoreHandle_t state_lock;
 SemaphoreHandle_t pre_roll_lock;  // Held by the recorder while draining to SD.
@@ -119,6 +123,76 @@ bool valid_name(const char *name) {
     return name && strlen(name) > 9 && strlen(name) <= 20 && name[8] == '/' && digits(name, 8) && is_clip(name + 9);
 }
 
+struct ThumbnailRequest {
+    int id;
+    char name[21];
+};
+
+std::string thumbnail_path(const std::string &clip_path, const char *extension) {
+    return clip_path.substr(0, clip_path.size() - 4) + extension;
+}
+
+void remove_thumbnail(const std::string &clip_path) {
+    unlink(thumbnail_path(clip_path, ".JPG").c_str());
+    unlink(thumbnail_path(clip_path, ".TMP").c_str());
+}
+
+void save_thumbnail(const std::string &clip_path, const uint8_t *data, size_t length) {
+    const auto temporary = thumbnail_path(clip_path, ".TMP");
+    const int fd = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    const bool written = write(fd, data, length) == ssize_t(length) && fsync(fd) == 0;
+    const int result = close(fd);
+    if (!written || result != 0 || rename(temporary.c_str(), thumbnail_path(clip_path, ".JPG").c_str()) != 0)
+        unlink(temporary.c_str());
+}
+
+using ThumbnailBuffer = std::unique_ptr<uint8_t, decltype(&heap_caps_free)>;
+ThumbnailBuffer allocate_thumbnail(size_t size) {
+    return ThumbnailBuffer(static_cast<uint8_t *>(heap_caps_malloc(size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)),
+                           heap_caps_free);
+}
+
+size_t load_thumbnail(const char *name, uint8_t *data) {
+    Guard sd(sd_lock);
+    if (format_requested || sd_card::state() != sd_card::State::mounted) return 0;
+    { Guard guard(state_lock); if (active_clip == name) return 0; }
+    const std::string clip_path = std::string(kFolder) + "/" + name;
+    struct stat info;
+    if (stat(clip_path.c_str(), &info) != 0) return 0;
+    const int fd = open(thumbnail_path(clip_path, ".JPG").c_str(), O_RDONLY);
+    if (fd < 0) return 0;
+    const bool valid = fstat(fd, &info) == 0 && info.st_size >= 4 &&
+        size_t(info.st_size) <= motion::kThumbnailBytes && read(fd, data, info.st_size) == info.st_size &&
+        data[0] == 0xff && data[1] == 0xd8 && data[info.st_size - 2] == 0xff && data[info.st_size - 1] == 0xd9;
+    close(fd);
+    return valid ? size_t(info.st_size) : 0;
+}
+
+cJSON *thumbnail_reply(int id, const char *name) {
+    cJSON *reply = cJSON_CreateObject();
+    cJSON_AddStringToObject(reply, "type", "recording_thumbnail");
+    cJSON_AddNumberToObject(reply, "id", id);
+    cJSON_AddStringToObject(reply, "name", name);
+    return reply;
+}
+
+void service_thumbnail() {
+    ThumbnailRequest request;
+    if (xQueueReceive(thumbnail_requests, &request, 0) != pdTRUE) return;
+    cJSON *reply = thumbnail_reply(request.id, request.name);
+    auto data = allocate_thumbnail(motion::kThumbnailBytes);
+    const size_t size = data ? load_thumbnail(request.name, data.get()) : 0;
+    if (size) {
+        const size_t capacity = 4 * ((size + 2) / 3) + 1;
+        auto encoded = allocate_thumbnail(capacity);
+        size_t length;
+        if (encoded && mbedtls_base64_encode(encoded.get(), capacity, &length, data.get(), size) == 0)
+            cJSON_AddStringToObject(reply, "jpeg", reinterpret_cast<const char *>(encoded.get()));
+    }
+    if (xQueueSend(thumbnail_replies, &reply, 0) != pdTRUE) cJSON_Delete(reply);
+}
+
 // The card's clips, scanned on first use after a mount. Call with sd_lock held.
 decltype(clips) &card_clips() {
     if (clips.valid() || sd_card::state() != sd_card::State::mounted) return clips;
@@ -150,6 +224,7 @@ decltype(clips) &card_clips() {
 bool remove_clip(const std::string &name) {
     const std::string path = std::string(kFolder) + "/" + name;
     if (unlink(path.c_str()) != 0) return false;
+    remove_thumbnail(path);
     rmdir((std::string(kFolder) + "/" + name.substr(0, 8)).c_str());  // Only succeeds once empty.
     motion::ClipEntry clip;
     if (motion::parse_clip_name(name.c_str(), clip)) clips.remove(clip);
@@ -207,6 +282,7 @@ public:
             set_error("Cannot create a file on the SD card");
             return false;
         }
+        remove_thumbnail(path);
         motion::ClipEntry entry;
         if (motion::parse_clip_name(name_.c_str(), entry)) card_clips().add(entry);
         first_ = last_ = first.time;
@@ -220,6 +296,13 @@ public:
         return true;
     }
     bool is_open() const { return avi_.is_open(); }
+    void thumbnail(const Frame &frame) const {
+        auto data = allocate_thumbnail(motion::kThumbnailBytes);
+        const size_t size = data ? motion::make_thumbnail(frame.data, frame.length, data.get()) : 0;
+        if (!size) return;
+        Guard sd(sd_lock);
+        save_thumbnail(std::string(kFolder) + "/" + name_, data.get(), size);
+    }
     bool matches(const Frame &frame) const { return frame.width == avi_.width() && frame.height == avi_.height(); }
     int64_t started() const { return first_; }
     bool write(const Frame &frame, bool overwrite) {
@@ -279,6 +362,7 @@ void record(void *) {
     for (;;) {
         Frame frame;
         const bool received = xQueueReceive(queue, &frame, pdMS_TO_TICKS(200)) == pdTRUE;
+        if (!received || !uxQueueMessagesWaiting(queue)) service_thumbnail();
         if (media_paused) {
             if (received) release(frame);
             clip.close();
@@ -351,6 +435,7 @@ void record(void *) {
             if (frame.manual_id == session && (session || now >= retry_open)) {
                 if (clip.is_open() && !clip.matches(frame)) clip.close();
                 bool opened = clip.is_open(), written = true;
+                const bool new_clip = !opened;
                 if (!opened && !session) {
                     Guard guard(pre_roll_lock);
                     pre_roll.prune(frame.time, frame.width, frame.height);
@@ -381,6 +466,10 @@ void record(void *) {
                     if (session) finish_manual();
                 } else if (!clip.is_open() && session) {
                     finish_manual();
+                } else if (new_clip && clip.is_open()) {
+                    // This frame came from the write queue, after the trigger.
+                    // The older frames drained from pre-roll are not previews.
+                    clip.thumbnail(frame);
                 }
             }
             release(frame);
@@ -414,10 +503,13 @@ void add_manual_state(cJSON *object) {
 
 void recorder_start() {
     queue = xQueueCreate(48, sizeof(Frame));
+    thumbnail_requests = xQueueCreate(1, sizeof(ThumbnailRequest));
+    thumbnail_replies = xQueueCreate(1, sizeof(cJSON *));
     sd_lock = xSemaphoreCreateRecursiveMutex();
     state_lock = xSemaphoreCreateRecursiveMutex();
     pre_roll_lock = xSemaphoreCreateRecursiveMutex();
-    ESP_ERROR_CHECK(queue && sd_lock && state_lock && pre_roll_lock ? ESP_OK : ESP_ERR_NO_MEM);
+    ESP_ERROR_CHECK(queue && thumbnail_requests && thumbnail_replies && sd_lock && state_lock && pre_roll_lock
+        ? ESP_OK : ESP_ERR_NO_MEM);
     budget = std::clamp<size_t>(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 4, 512 * 1024, 3 * 1024 * 1024);
     {
         Guard sd(sd_lock);
@@ -592,6 +684,7 @@ static cJSON *clip_item(motion::ClipEntry &clip, const std::string &active) {
 cJSON *recorder_list(int offset) {
     cJSON *reply = cJSON_CreateObject();
     cJSON_AddStringToObject(reply, "type", "recordings");
+    cJSON_AddBoolToObject(reply, "thumbnails", true);
     add_manual_state(reply);
     cJSON *files = cJSON_AddArrayToObject(reply, "files");
     if (format_requested || sd_card::state() == sd_card::State::formatting) {
@@ -675,6 +768,22 @@ const char *recorder_delete(const char *name) {
     if (sd_card::state() != sd_card::State::mounted) return "No SD card";
     { Guard guard(state_lock); if (active_clip == name) return "This clip is still recording"; }
     return remove_clip(name) ? nullptr : "Recording not found";
+}
+
+cJSON *recorder_thumbnail(const cJSON *request) {
+    const cJSON *name = cJSON_GetObjectItemCaseSensitive(request, "name");
+    const cJSON *id = cJSON_GetObjectItemCaseSensitive(request, "id");
+    if (!cJSON_IsString(name) || !valid_name(name->valuestring) || !cJSON_IsNumber(id) ||
+        id->valueint <= 0 || id->valuedouble != id->valueint) return thumbnail_reply(0, "");
+    ThumbnailRequest job{.id = id->valueint, .name = {}};
+    strcpy(job.name, name->valuestring);
+    return xQueueSend(thumbnail_requests, &job, 0) == pdTRUE ? nullptr : thumbnail_reply(job.id, job.name);
+}
+
+cJSON *recorder_thumbnail_reply() {
+    cJSON *reply = nullptr;
+    xQueueReceive(thumbnail_replies, &reply, 0);
+    return reply;
 }
 
 const char *recorder_open(const char *name, int &fd, uint32_t &size) {

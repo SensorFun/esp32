@@ -17,10 +17,10 @@
   const sd = { state: 'mounted', total_mb: 30436, free_mb: 29001 };
   const views = () => [...document.querySelectorAll('sensorfan-motion-settings, sensorfan-recordings, sensorfan-motion-overlay')];
   const deliver = message => setTimeout(() => views().forEach(view => view.handle(message)), 20);
-  const list = () => ({ type: 'recordings', files: state.files, total: state.files.length, offset: 0, page: 25, sd });
+  const list = () => ({ type: 'recordings', files: state.files, total: state.files.length, offset: 0, page: 25, thumbnails: true, sd });
 
-  async function jpeg(shade) {
-    const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 240;
+  async function jpeg(shade, width = 320, height = 240) {
+    const canvas = document.createElement('canvas'); canvas.width = width; canvas.height = height;
     const context = canvas.getContext('2d');
     context.fillStyle = `rgb(${shade},${120 + shade / 3},90)`; context.fillRect(0, 0, 320, 240);
     context.fillStyle = '#fff'; context.fillRect(40 + shade / 2, 90, 60, 60);
@@ -53,6 +53,9 @@
     // Newest first, like the firmware; details only for the names asked for.
     else if (detail.op === 'recording_index') deliver({ type: 'recording_index', names: state.files.map(file => file.name).slice(detail.offset, detail.offset + 200), total: state.files.length, offset: detail.offset, page: 200 });
     else if (detail.op === 'recording_info') deliver({ type: 'recording_info', files: state.files.filter(file => detail.names.includes(file.name)) });
+    else if (detail.op === 'recording_thumbnail') deliver({
+      type: 'recording_thumbnail', name: detail.name, id: detail.id, jpeg: state.thumbnail
+    });
     else if (detail.op === 'sd_format') {
       deliver(list());
       const base = { type: 'motion_status', enabled: true, method: 'optical_flow', motion: false, area: 0, speed: 0, fps: 5, recording: false, clock: true };
@@ -81,6 +84,7 @@
       const frames = [];
       for (let shade = 0; shade < 120; shade += 12) frames.push(await jpeg(shade));
       state.clip = avi(frames, 250000);
+      state.thumbnail = btoa(String.fromCharCode(...await jpeg(24, 80, 60)));
       state.files = [
         { name: '20261115/142301.AVI', size: 18500000, frames: 300, duration: 30, width: 1280, height: 720, complete: true },
         { name: '20261115/101503.AVI', size: state.clip.length, frames: frames.length, duration: 2.5, width: 320, height: 240, complete: true },
