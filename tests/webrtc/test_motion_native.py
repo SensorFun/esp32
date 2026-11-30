@@ -52,10 +52,47 @@ class MotionNativeTests(unittest.TestCase):
         self.assertLess(small['area'], 20)
         self.assertFalse(strict['motion'])
 
-    def test_cell_size_sets_the_grid(self):
-        self.assertEqual((self.checks['cell_20']['cols'], self.checks['cell_20']['rows']), (8, 6))
-        self.assertEqual((self.checks['shift_1px']['cols'], self.checks['shift_1px']['rows']), (20, 15))
-        self.assertTrue(self.checks['cell_20']['motion'])
+    def test_columns_set_the_grid(self):
+        self.assertEqual((self.checks['grid_16']['cols'], self.checks['grid_16']['rows']), (16, 12))
+        self.assertEqual((self.checks['shift_1px']['cols'], self.checks['shift_1px']['rows']), (8, 6))
+        self.assertTrue(self.checks['grid_16']['motion'])
+
+    def test_grid_halves_columns_until_cells_have_five_pixels(self):
+        grids = {(w, h, columns): (cols, rows, capped) for w, h, columns, cols, rows, capped in self.checks['grid_size']['grids']}
+        # 4:3 pictures: each step up in columns needs twice the width.
+        self.assertEqual(grids[(20, 15, 4)], (4, 3, False))     # 160x120 camera
+        self.assertEqual(grids[(20, 15, 8)], (4, 3, True))
+        self.assertEqual(grids[(40, 30, 8)], (8, 6, False))     # 320x240
+        self.assertEqual(grids[(40, 30, 16)], (8, 6, True))
+        self.assertEqual(grids[(80, 60, 16)], (16, 12, False))  # 640x480
+        self.assertEqual(grids[(80, 60, 32)], (16, 12, True))
+        self.assertEqual(grids[(100, 75, 16)], (16, 12, False))  # 800x600
+        self.assertEqual(grids[(128, 96, 32)], (16, 12, True))   # 1024x768: 4 px cells would be too small
+        self.assertEqual(grids[(160, 90, 32)], (32, 18, False))  # 1280x720: rows follow the shape
+        self.assertEqual(grids[(160, 90, 16)], (16, 9, False))
+        self.assertEqual(grids[(256, 192, 32)], (32, 24, False))  # 2048x1536
+        self.assertEqual(grids[(108, 192, 32)], (16, 28, True))   # portrait
+        for (w, h, _), (cols, rows, _) in grids.items():
+            with self.subTest(size=(w, h)):
+                self.assertGreaterEqual(w // cols, 5)
+                self.assertGreaterEqual(h // rows, 5)
+
+    def test_detection_means_the_same_at_every_resolution(self):
+        sizes = ('40x30', '80x60', '160x120', '256x192')
+        results = {size: self.checks[f'scaled_{size}'] for size in sizes}
+        for size, result in results.items():
+            with self.subTest(size=size):
+                self.assertEqual((result['cols'], result['rows']), (8, 6))
+                self.assertTrue(result['motion'])
+                # The object moves 3% of the width per 0.2 s frame: 15 %/s.
+                self.assertAlmostEqual(result['speed'], 15, delta=4)
+                self.assertFalse(result['still_motion'])
+                self.assertLess(result['still_area'], 1)
+        areas = [result['area'] for result in results.values()]
+        self.assertLessEqual(max(areas) - min(areas), 10, areas)
+        # Smoothing grows with the cell size; the speed threshold with the width.
+        self.assertEqual([results[size]['blur'] for size in sizes], [1, 1, 2, 3])
+        self.assertLess(results['80x60']['min_flow'], results['256x192']['min_flow'])
 
     def test_gray_conversion(self):
         self.assertEqual(self.checks['gray']['value'], 200)
@@ -80,10 +117,20 @@ class MotionNativeTests(unittest.TestCase):
     def test_small_frames_detect_motion_and_cells_tile_any_size(self):
         self.assertTrue(self.checks['small_shift_1px']['motion'])
         self.assertAlmostEqual(self.checks['small_shift_1px']['flow'], 1.0, delta=0.3)
-        self.assertEqual((self.checks['small_shift_1px']['cols'], self.checks['small_shift_1px']['rows']), (5, 3))
+        self.assertEqual((self.checks['small_shift_1px']['cols'], self.checks['small_shift_1px']['rows']), (8, 6))
         self.assertFalse(self.checks['small_still']['motion'])
-        self.assertEqual((self.checks['uneven_cells']['cols'], self.checks['uneven_cells']['rows']), (6, 4))
+        self.assertEqual((self.checks['uneven_cells']['cols'], self.checks['uneven_cells']['rows']), (8, 6))
         self.assertTrue(self.checks['uneven_cells']['motion'])
+
+    def test_clip_index_matches_the_card_names(self):
+        index = self.checks['clip_index']
+        self.assertTrue(index['day_ok'])
+        self.assertEqual(index['parsed'], 4)  # Malformed names and lowercase suffixes are not clips.
+        self.assertEqual(index['names'], ['20261129/235959Z.AVI', '20261129/120000A.AVI', '20261129/120000.AVI',
+                                          '20261129/090000.AVI', '20261128/235959.AVI'])
+        self.assertTrue(index['found_after_add'])
+        self.assertEqual(index['size_after_remove'], 5)
+        self.assertTrue(index['viewer_name'])
 
     def test_avi_is_a_valid_indexed_mjpeg_file(self):
         info = self.checks['avi']

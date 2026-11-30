@@ -167,7 +167,7 @@ function defineElements() {
       }
       return settings;
     }
-    reset() { this.description = null; this.status = null; this.dirty = false; this.pending = false; this.hidden = true; this.shadowRoot.innerHTML = ''; }
+    reset() { this.description = null; this.status = null; this.analysisSize = null; this.dirty = false; this.pending = false; this.hidden = true; this.shadowRoot.innerHTML = ''; }
     handle(message) {
       if (message.type === 'motion') {
         this.description = message;
@@ -182,6 +182,12 @@ function defineElements() {
         this.render(message.saved ? this.panel.saved : idle);
       } else if (message.type === 'motion_status') {
         this.status = message;
+        // The camera offers only the grids its resolution can give: fetch the
+        // choices again when the analysis size changes.
+        const size = message.analysis_width ? `${message.analysis_width}x${message.analysis_height}` : null;
+        if (size && this.analysisSize && size !== this.analysisSize && this.shows('detection') && this.description && !this.pending)
+          command(this, { op: 'motion_get' });
+        if (size) this.analysisSize = size;
         this.renderStatus();
       }
     }
@@ -224,8 +230,12 @@ function defineElements() {
       if (this.shows('detection')) {
         if (s.analysis_suspended) pills.push(['Motion analysis paused during manual recording', '']);
         else if (!s.enabled) pills.push(['Detection off', '']);
-        else pills.push([s.motion ? 'Motion detected' : 'No motion', s.motion ? 'on' : ''], [`Moving area ${(s.area ?? 0).toFixed(1)}%`, ''], [`Speed ${(s.speed ?? 0).toFixed(1)} px/s`, ''], [`${(s.fps ?? 0).toFixed(1)} analyses/s`, '']);
+        // Firmware with a column grid reports speed in percent of the picture
+        // width per second; older firmware reports analysis pixels per second.
+        else pills.push([s.motion ? 'Motion detected' : 'No motion', s.motion ? 'on' : ''], [`Moving area ${(s.area ?? 0).toFixed(1)}%`, ''], [`Speed ${(s.speed ?? 0).toFixed(1)} ${s.grid_cols ? '%/s' : 'px/s'}`, ''], [`${(s.fps ?? 0).toFixed(1)} analyses/s`, '']);
         if (s.analysis_width && s.analysis_height) pills.push([`Analysis ${s.analysis_width} × ${s.analysis_height} px`, '']);
+        if (s.grid_cols && s.grid_rows) pills.push([`Grid ${s.grid_cols} × ${s.grid_rows}`, '']);
+        if (s.grid_capped) notes.push(`Your saved grid needs a higher camera resolution; using ${s.grid_cols} × ${s.grid_rows} until then`);
       }
       if (this.shows('recording')) {
         if (s.recording) pills.push([`Recording ${formatDuration(s.clip_seconds)}`, 'rec']);
@@ -380,6 +390,10 @@ function defineElements() {
       super(); this.attachShadow({ mode: 'open' });
       this.list = null; this.transfer = null; this.cache = null; this.player = null; this.selected = null;
       this.playMode = false;
+      // The clip index and details are loaded only while the SD card tab is
+      // visible: on a card with thousands of clips each request holds up the
+      // camera's video. Changes while hidden mark the list stale instead.
+      this.stale = false;
       this.recording = false; this.formatting = false; this.manual = null; this.manualPending = false; this.manualError = '';
       this.clearIndex();
     }
@@ -404,8 +418,12 @@ function defineElements() {
     onPageHide = () => { if (this.playMode) this.closeClip(); };
     // Leaving the SD card tab closes the open clip, so the live stream resumes.
     // Downloads being saved continue.
+    visible() { return !this.closest('[role=tabpanel]')?.hidden; }
+    // Reloads the list now if the tab is visible, otherwise when it is shown.
+    refresh() { if (this.visible()) { this.stale = false; this.request(); } else this.stale = true; }
     onTabChange = () => {
-      if (!this.closest('[role=tabpanel]')?.hidden || (!this.selected && !this.player)) return;
+      if (this.visible()) { if (this.stale && this.list) this.refresh(); return; }
+      if (!this.selected && !this.player) return;
       this.closeClip();
       if (this.list && !this.dialogOpen()) this.render();
     };
@@ -446,6 +464,7 @@ function defineElements() {
       this.stopPlayer();
       this.finishTransfer();
       this.playMode = false;  // The camera ends play mode when the viewer disconnects.
+      this.stale = false;
       this.list = null; this.cache = null; this.selected = null; this.recording = false; this.formatting = false;
       this.manual = null; this.manualPending = false; this.manualError = '';
       this.clearIndex();
@@ -460,7 +479,7 @@ function defineElements() {
         this.manual = message.manual_recording ?? this.manual;
         for (const file of message.files || []) this.details.set(file.name, file);
         if (message.error && this.formatting) this.formatting = false;  // The camera refused to format.
-        this.loadIndex();
+        if (this.visible()) this.loadIndex(); else this.stale = true;
         // Keep an open confirmation dialog; render once it closes.
         if (this.dialogOpen()) return;
         this.render(); if (message.error) this.say(message.error);
@@ -486,7 +505,7 @@ function defineElements() {
         if (this.formatting && message.sd?.state !== 'formatting' && message.format_result) {
           // The camera clears format_result when a format starts, so its return marks the end.
           this.formatting = false;
-          this.request();
+          this.refresh();
           setTimeout(() => this.say(message.format_result), 300);
         } else if (this.list && message.sd && message.sd.state !== this.list.sd?.state) {
           this.list.sd = message.sd;
@@ -494,10 +513,10 @@ function defineElements() {
           if (card) card.textContent = cardText(message.sd);
           // A card inserted, removed or remounted while connected changes the
           // files too; the list was fetched for the previous card state.
-          if (message.sd.state !== 'formatting') this.request();
+          if (message.sd.state !== 'formatting') this.refresh();
         }
         // Refresh once a clip finishes so it appears with its final length.
-        if (((this.recording && !message.recording) || finishedManual) && this.list) this.request();
+        if (((this.recording && !message.recording) || finishedManual) && this.list) this.refresh();
         this.recording = Boolean(message.recording);
         this.updateRecordingActions();
       }
@@ -542,8 +561,10 @@ function defineElements() {
     requestDetails(names) {
       // One batch in flight keeps a busy day's clip list from filling the
       // camera's command queue and blocking controls such as Stop recording.
-      if (this.infoPending.length) return;
-      this.infoPending = names.filter(name => !this.details.has(name) && !this.infoUnavailable.has(name)).slice(0, 25);
+      if (this.infoPending.length || !this.visible()) return;
+      // Small batches: the camera reads each new clip's header from the card
+      // while the video waits; it remembers them afterwards.
+      this.infoPending = names.filter(name => !this.details.has(name) && !this.infoUnavailable.has(name)).slice(0, 10);
       if (this.infoPending.length) command(this, { op: 'recording_info', names: this.infoPending });
     }
     stillRecording(name) { return name === this.active || name === this.live?.name || Boolean(this.details.get(name)?.recording); }

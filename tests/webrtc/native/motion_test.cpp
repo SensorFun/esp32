@@ -4,6 +4,7 @@
 #include "motion_capture_profile.h"
 #include "jpeg_dimensions.h"
 #include "avi_writer.h"
+#include "clip_index.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -76,8 +77,8 @@ int main(int argc, char **argv) {
     report("object_small_area", run(before, after, small));
     FlowParams strict; strict.min_area = 50;
     report("object_strict_area", run(before, after, strict));
-    FlowParams cells; cells.cell = 20;
-    report("cell_20", run(frame(0, 0), frame(2, 0), cells));
+    FlowParams fine; fine.columns = 16;
+    report("grid_16", run(frame(0, 0), frame(2, 0), fine));
     // A uniform RGB image stays uniform at the analysis size.
     std::vector<uint8_t> rgb(320 * 240 * 3, 200), gray(kWidth * kHeight);
     cooperative_calls = 0;
@@ -166,6 +167,90 @@ int main(int argc, char **argv) {
     kWidth = 50; kHeight = 37;
     report("uneven_cells", run(frame(0, 0), frame(1, 0)));
     kWidth = 160; kHeight = 120;
+
+    // The grid in use for each analysis size and requested column count.
+    const int grids[][3] = {{20, 15, 4}, {20, 15, 8}, {40, 30, 8}, {40, 30, 16}, {80, 60, 16}, {80, 60, 32},
+                            {100, 75, 16}, {128, 96, 32}, {160, 90, 32}, {160, 90, 16}, {256, 192, 32}, {108, 192, 32}};
+    printf("{\"check\":\"grid_size\",\"grids\":[");
+    for (size_t i = 0; i < sizeof(grids) / sizeof(grids[0]); ++i) {
+        const Grid g = grid_size(grids[i][0], grids[i][1], grids[i][2]);
+        printf("%s[%d,%d,%d,%d,%d,%s]", i ? "," : "", grids[i][0], grids[i][1], grids[i][2], g.cols, g.rows, g.capped ? "true" : "false");
+    }
+    printf("]}\n");
+
+    // The same scene at four resolutions: a textured object covering a quarter
+    // of the width moves 3% of the width per frame over a still background.
+    // With relative settings, the grid, the moving share and the measured
+    // speed agree; a still, noisy scene stays still at every size.
+    const int scaled[][2] = {{40, 30}, {80, 60}, {160, 120}, {256, 192}};
+    for (const auto &size : scaled) {
+        const int w = size[0], h = size[1];
+        const float unit = 160.0f / w;  // Background texture keeps its size relative to the picture.
+        auto render = [&](float shift, int noise, unsigned seed) {
+            std::vector<uint8_t> out(size_t(w) * h);
+            srand(seed);
+            const float ox = 0.3f * w + shift, oy = 0.35f * h, side = 0.25f * w;
+            for (int y = 0; y < h; ++y)
+                for (int x = 0; x < w; ++x) {
+                    float v = scene(x * unit, y * unit);
+                    if (x >= ox && x < ox + side && y >= oy && y < oy + side)
+                        v = 128 + 90 * std::sin(6.2832f * (x - ox) / (side / 2)) * std::sin(6.2832f * (y - oy) / (side / 2));
+                    v += noise ? rand() % (2 * noise + 1) - noise : 0;
+                    out[size_t(y) * w + x] = uint8_t(v < 0 ? 0 : v > 255 ? 255 : v);
+                }
+            return out;
+        };
+        const float interval = 0.2f;
+        const FlowParams params = scaled_params(w, h, 8, 5.0f, 1, 5.0f, 1.0f, interval);
+        OpticalFlow flow;
+        FlowResult moving, still;
+        const auto a = render(0, 0, 1), b = render(0.03f * w, 0, 1);
+        flow.process(a.data(), w, h, params, moving);
+        flow.process(b.data(), w, h, params, moving);
+        OpticalFlow quiet;
+        const auto c = render(0, 2, 1), d = render(0, 2, 2);
+        quiet.process(c.data(), w, h, params, still);
+        quiet.process(d.data(), w, h, params, still);
+        printf("{\"check\":\"scaled_%dx%d\",\"motion\":%s,\"area\":%.2f,\"speed\":%.2f,\"cols\":%d,\"rows\":%d,"
+               "\"blur\":%d,\"min_flow\":%.3f,\"still_motion\":%s,\"still_area\":%.2f}\n",
+               w, h, moving.motion ? "true" : "false", moving.area, moving.mean_flow / interval * 100.0f / w,
+               moving.cols, moving.rows, params.blur, params.min_flow, still.motion ? "true" : "false", still.area);
+    }
+
+    // The recorder's clip index: names round-trip, sort like the card's names
+    // (a same-second suffix after the plain name), and stay sorted and unique.
+    {
+        ClipIndex<> index;
+        const char *files[] = {"120000A.AVI", "120000.AVI", "090000.AVI", "235959Z.AVI", "notaclip.txt", "12000.AVI", "120000a.AVI"};
+        uint32_t day = 0;
+        bool day_ok = parse_clip_day("20261129", day) && !parse_clip_day("2026112", day);
+        int parsed = 0;
+        for (const char *file : files) {
+            ClipEntry clip;
+            if (parse_clip_file(20261129, file, clip)) { index.append_scanned(clip); ++parsed; }
+        }
+        ClipEntry older;
+        parse_clip_file(20261128, "235959.AVI", older);
+        index.append_scanned(older);
+        index.append_scanned(older);  // Duplicates collapse.
+        index.finish_scan();
+        printf("{\"check\":\"clip_index\",\"day_ok\":%s,\"parsed\":%d,\"names\":[", day_ok ? "true" : "false", parsed);
+        for (size_t i = 0; i < index.size(); ++i) {
+            char name[32];
+            clip_name(index.newest(i), name);
+            printf("%s\"%s\"", i ? "," : "", name);
+        }
+        ClipEntry added, missing;
+        parse_clip_name("20261130/000001.AVI", added);
+        index.add(added);
+        index.add(added);
+        const bool found = index.find(added) != nullptr;
+        index.remove(added);
+        const bool viewer_name = parse_clip_name("20261129/120000A.AVI", missing) && index.find(missing) &&
+                                 !parse_clip_name("20261129-120000.AVI", missing) && !parse_clip_name("../etc/passwd", missing);
+        printf("],\"found_after_add\":%s,\"size_after_remove\":%u,\"viewer_name\":%s}\n",
+               found ? "true" : "false", unsigned(index.size()), viewer_name ? "true" : "false");
+    }
 
     if (argc > 1) {
         alignas(4) static uint8_t staging[1024];

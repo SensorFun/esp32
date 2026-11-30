@@ -1,8 +1,11 @@
 {
   "profiles": {
     "firmware-defaults-enabled": {},
-    "small-cells": {
-      "cell": 5
+    "fine-grid": {
+      "grid": 16
+    },
+    "coarse-grid": {
+      "grid": 4
     }
   },
   "scenarios": [

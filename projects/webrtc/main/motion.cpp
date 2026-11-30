@@ -38,11 +38,14 @@ struct Field {
 // Detection methods. Add new detectors here and dispatch on settings.method.
 constexpr Option kMethods[] = {{"optical_flow", 0, "Optical flow"}};
 // Numeric options without a label are shown as the number and the field's unit.
-constexpr auto kCells = [] {
-    std::array<Option, std::size(motion_config::cell_options)> options{};
-    for (size_t i = 0; i < options.size(); ++i) options[i] = {nullptr, double(motion_config::cell_options[i]), nullptr};
+constexpr auto kGrids = [] {
+    std::array<Option, std::size(motion_config::grid_options)> options{};
+    for (size_t i = 0; i < options.size(); ++i) options[i] = {nullptr, double(motion_config::grid_options[i]), nullptr};
     return options;
 }();
+// generate_motion.py requires smoothing options [0, 1, 2].
+constexpr Option kSmoothing[] = {{nullptr, 0, "Off"}, {nullptr, 1, "Light"}, {nullptr, 2, "Strong"}};
+static_assert(std::size(motion_config::smoothing_options) == std::size(kSmoothing));
 #define RANGE(member) motion_config::member##_range.min, motion_config::member##_range.max, motion_config::member##_range.step
 
 #define FIELD_BOOL(member) [](const MotionSettings &s) { return double(s.member); }, [](MotionSettings &s, double v) { s.member = v != 0; }
@@ -51,12 +54,14 @@ constexpr auto kCells = [] {
 const Field kFields[] = {
     {"enabled", "Detect motion", "detection", "", "Analyse the camera continuously, even with no viewer connected.", Kind::boolean, 0, 1, 1, nullptr, 0, FIELD_BOOL(enabled)},
     {"method", "Method", "detection", "", "Detection algorithm.", Kind::select, 0, 0, 1, kMethods, std::size(kMethods), FIELD_INT(method)},
-    // Stored as min_speed: an older min_flow value (pixels per frame) is not reinterpreted.
-    {"min_speed", "Minimum speed", "detection", "px/s", "Speed in analysis-image pixels that marks a cell as moving. A cell must also shift 0.6 px between analysed frames, so at high analysis rates slower motion is ignored as sensor noise.", Kind::number, RANGE(min_speed), nullptr, 0, FIELD_FLOAT(min_speed)},
-    {"min_area", "Moving area", "detection", "%", "Share of cells that must move to report motion. 30% of the picture is always enough.", Kind::number, RANGE(min_area), nullptr, 0, FIELD_FLOAT(min_area)},
-    {"cell", "Cell size", "detection", "px", "Analysis grid in analysis-image pixels. Smaller cells notice smaller objects.", Kind::select, 0, 0, 1, kCells.data(), kCells.size(), FIELD_INT(cell)},
+    // Detection settings are relative to the picture, so they mean the same at
+    // every resolution. They use new names: values saved by older firmware in
+    // analysis pixels (min_speed, cell, blur) are not reinterpreted.
+    {"speed", "Minimum speed", "detection", "%/s", "Share of the picture width per second that marks a cell as moving.", Kind::number, RANGE(speed), nullptr, 0, FIELD_FLOAT(speed)},
+    {"min_area", "Moving area", "detection", "%", "Share of cells that must move to report motion.", Kind::number, RANGE(min_area), nullptr, 0, FIELD_FLOAT(min_area)},
+    {"grid", "Grid", "detection", "columns", "Cells across the picture; rows follow its shape (8 columns is 8 × 6 at 4:3). More columns notice smaller objects.", Kind::select, 0, 0, 1, kGrids.data(), kGrids.size(), FIELD_INT(grid)},
     {"min_texture", "Minimum texture", "detection", "", "Skips flat cells where flow is unreliable. Higher values ignore more of the scene.", Kind::number, RANGE(min_texture), nullptr, 0, FIELD_FLOAT(min_texture)},
-    {"blur", "Smoothing", "detection", "px", "Blur radius before measuring flow; reduces sensor noise.", Kind::number, RANGE(blur), nullptr, 0, FIELD_INT(blur)},
+    {"smoothing", "Smoothing", "detection", "", "Blurs the analysis image before measuring flow to reduce sensor noise, in proportion to the cell size (light about 10%, strong about 20% of a cell).", Kind::select, 0, 0, 1, kSmoothing, std::size(kSmoothing), FIELD_INT(smoothing)},
     {"trigger_seconds", "Motion duration", "detection", "s", "Motion must last this long before recording starts.", Kind::number, RANGE(trigger_seconds), nullptr, 0, FIELD_FLOAT(trigger_seconds)},
     {"overlay", "Show motion in preview", "detection", "", "Highlight moving cells over the live picture.", Kind::boolean, 0, 1, 1, nullptr, 0, FIELD_BOOL(overlay)},
     {"record", "Record to SD card", "recording", "", "Store a clip while motion lasts, at the selected camera resolution.", Kind::boolean, 0, 1, 1, nullptr, 0, FIELD_BOOL(record)},
@@ -86,7 +91,7 @@ int64_t last_analysis_job = 0;  // Worker only.
 std::atomic<uint32_t> frame_dimensions{0};  // dimensions: width << 16 | height
 // Results, guarded by lock.
 motion::Activity activity;
-float area = 0, speed = 0, rate = 0;  // speed: mean of moving cells, px/s
+float area = 0, speed = 0, rate = 0;  // speed: mean of moving cells, percent of picture width per second
 int cols = 0, rows = 0;
 std::array<uint8_t, motion::kMaxPixels / 25> grid{};
 // Where analysis time goes, logged every 5 s while detection runs: frames the
@@ -190,7 +195,24 @@ void load() {
     nvs_close(handle);
 }
 
+// The analysis image size of the current capture, when the camera is running.
+bool current_analysis_size(int &width, int &height) {
+    int capture_width, capture_height;
+    if (!camera_capture_dimensions(capture_width, capture_height)) return false;
+    motion::analysis_size(capture_width, capture_height, width, height);
+    return true;
+}
+
+// Grid choices the current resolution cannot give (cells under 5 analysis
+// pixels) are not offered, and the grid in use is shown as the value. The
+// saved choice is kept, so a higher resolution brings it back.
+void show_grid_in_use(cJSON *values, int grid, int width, int height) {
+    cJSON_ReplaceItemInObjectCaseSensitive(values, "grid", cJSON_CreateNumber(motion::grid_size(width, height, grid).cols));
+}
+
 cJSON *describe(const char *error = nullptr, bool saved = false) {
+    int analysis_width = 0, analysis_height = 0;
+    const bool sized = current_analysis_size(analysis_width, analysis_height);
     cJSON *reply = cJSON_CreateObject();
     cJSON_AddStringToObject(reply, "type", "motion");
     cJSON *fields = cJSON_AddArrayToObject(reply, "fields");
@@ -210,6 +232,8 @@ cJSON *describe(const char *error = nullptr, bool saved = false) {
         if (field.kind == Kind::select) {
             cJSON *options = cJSON_AddArrayToObject(item, "options");
             for (size_t i = 0; i < field.option_count; ++i) {
+                if (sized && !strcmp(field.name, "grid") &&
+                    motion::grid_size(analysis_width, analysis_height, int(field.options[i].number)).capped) continue;
                 cJSON *option = cJSON_CreateObject();
                 if (field.options[i].id) cJSON_AddStringToObject(option, "value", field.options[i].id);
                 else cJSON_AddNumberToObject(option, "value", field.options[i].number);
@@ -226,8 +250,13 @@ cJSON *describe(const char *error = nullptr, bool saved = false) {
     }
     MotionSettings current, defaults;
     { Lock guard; current = settings; }
-    cJSON_AddItemToObject(reply, "values", values_json(current));
-    cJSON_AddItemToObject(reply, "defaults", values_json(defaults));
+    cJSON *values = values_json(current), *default_values = values_json(defaults);
+    if (sized) {
+        show_grid_in_use(values, current.grid, analysis_width, analysis_height);
+        show_grid_in_use(default_values, defaults.grid, analysis_width, analysis_height);
+    }
+    cJSON_AddItemToObject(reply, "values", values);
+    cJSON_AddItemToObject(reply, "defaults", default_values);
     if (saved) cJSON_AddBoolToObject(reply, "saved", true);
     if (error) cJSON_AddStringToObject(reply, "error", error);
     return reply;
@@ -426,6 +455,11 @@ cJSON *motion_status(bool include_overlay) {
             motion::analysis_size(capture_width, capture_height, width, height);
             cJSON_AddNumberToObject(status, "analysis_width", width);
             cJSON_AddNumberToObject(status, "analysis_height", height);
+            // The grid in use; capped when the picture is too small for the chosen columns.
+            const motion::Grid in_use = motion::grid_size(width, height, settings.grid);
+            cJSON_AddNumberToObject(status, "grid_cols", in_use.cols);
+            cJSON_AddNumberToObject(status, "grid_rows", in_use.rows);
+            if (in_use.capped) cJSON_AddBoolToObject(status, "grid_capped", true);
         }
         if (include_overlay && settings.enabled && settings.overlay && cols && rows) {
             // Row-major moving-cell bits, packed into hex nibbles, MSB first.

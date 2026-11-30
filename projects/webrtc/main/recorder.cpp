@@ -2,6 +2,7 @@
 #include "recorder.h"
 #include "motion_detector.h"
 #include "avi_writer.h"
+#include "clip_index.h"
 #include "pre_roll.h"
 #include "sd_card.h"
 #include "esp_heap_caps.h"
@@ -62,6 +63,25 @@ std::atomic<uint32_t> manual_id{0};
 int64_t clip_started = 0;
 uint32_t clip_frames = 0;
 
+// Keeps the clip index in PSRAM; small allocations would otherwise use internal RAM.
+template <class T> struct PsramAllocator {
+    using value_type = T;
+    PsramAllocator() = default;
+    template <class U> PsramAllocator(const PsramAllocator<U> &) {}
+    T *allocate(size_t count) {
+        void *memory = heap_caps_malloc(count * sizeof(T), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        if (!memory) memory = heap_caps_malloc(count * sizeof(T), MALLOC_CAP_8BIT);
+        if (!memory) abort();
+        return static_cast<T *>(memory);
+    }
+    void deallocate(T *memory, size_t) { heap_caps_free(memory); }
+    template <class U> bool operator==(const PsramAllocator<U> &) const { return true; }
+    template <class U> bool operator!=(const PsramAllocator<U> &) const { return false; }
+};
+// Every clip on the mounted card; guarded by sd_lock. Scanned once per mount
+// (see clip_index.h), then kept in step as clips are created and deleted.
+motion::ClipIndex<PsramAllocator<motion::ClipEntry>> clips;
+
 struct Guard {
     explicit Guard(SemaphoreHandle_t handle) : handle_(handle) { xSemaphoreTakeRecursive(handle_, portMAX_DELAY); }
     ~Guard() { xSemaphoreGiveRecursive(handle_); }
@@ -86,7 +106,6 @@ bool digits(const char *text, int count) {
     for (int i = 0; i < count; ++i) if (!isdigit(static_cast<unsigned char>(text[i]))) return false;
     return true;
 }
-bool is_day(const char *name) { return strlen(name) == 8 && digits(name, 8); }
 bool is_clip(const char *name) {
     const size_t length = strlen(name);
     if (length != 10 && length != 11) return false;
@@ -100,25 +119,31 @@ bool valid_name(const char *name) {
     return name && strlen(name) > 9 && strlen(name) <= 20 && name[8] == '/' && digits(name, 8) && is_clip(name + 9);
 }
 
-std::vector<std::string> sorted_entries(const char *path, bool days) {
-    std::vector<std::string> names;
-    if (DIR *dir = opendir(path)) {
-        while (dirent *entry = readdir(dir)) {
-            if (days ? is_day(entry->d_name) : is_clip(entry->d_name)) names.emplace_back(entry->d_name);
+// The card's clips, scanned on first use after a mount. Call with sd_lock held.
+decltype(clips) &card_clips() {
+    if (clips.valid() || sd_card::state() != sd_card::State::mounted) return clips;
+    const int64_t started = esp_timer_get_time();
+    if (DIR *root = opendir(kFolder)) {
+        std::vector<uint32_t, PsramAllocator<uint32_t>> days;
+        while (dirent *entry = readdir(root)) {
+            uint32_t day;
+            if (motion::parse_clip_day(entry->d_name, day)) days.push_back(day);
         }
-        closedir(dir);
+        closedir(root);
+        char folder[32];
+        for (const uint32_t day : days) {
+            snprintf(folder, sizeof(folder), "%s/%08lu", kFolder, (unsigned long)day);
+            if (DIR *dir = opendir(folder)) {
+                while (dirent *entry = readdir(dir)) {
+                    motion::ClipEntry clip;
+                    if (motion::parse_clip_file(day, entry->d_name, clip)) clips.append_scanned(clip);
+                }
+                closedir(dir);
+            }
+        }
     }
-    std::sort(names.begin(), names.end());
-    return names;
-}
-
-// All clips, oldest first, as "YYYYMMDD/HHMMSS.AVI".
-std::vector<std::string> all_clips() {
-    std::vector<std::string> clips;
-    for (const auto &day : sorted_entries(kFolder, true)) {
-        const std::string folder = std::string(kFolder) + "/" + day;
-        for (const auto &clip : sorted_entries(folder.c_str(), false)) clips.push_back(day + "/" + clip);
-    }
+    clips.finish_scan();
+    ESP_LOGI(TAG, "Indexed %u clips in %lld ms", unsigned(clips.size()), (esp_timer_get_time() - started) / 1000);
     return clips;
 }
 
@@ -126,6 +151,8 @@ bool remove_clip(const std::string &name) {
     const std::string path = std::string(kFolder) + "/" + name;
     if (unlink(path.c_str()) != 0) return false;
     rmdir((std::string(kFolder) + "/" + name.substr(0, 8)).c_str());  // Only succeeds once empty.
+    motion::ClipEntry clip;
+    if (motion::parse_clip_name(name.c_str(), clip)) clips.remove(clip);
     return true;
 }
 
@@ -139,12 +166,13 @@ bool ensure_space(bool overwrite) {
     if (!overwrite) return false;
     std::string active;
     { Guard guard(state_lock); active = active_clip; }
-    for (const auto &clip : all_clips()) {
-        if (clip == active) continue;
-        if (remove_clip(clip)) {
-            diagnostic_event("warning", "SD space low; oldest recording deleted");
-            ESP_LOGI(TAG, "Card full: deleted oldest clip %s", clip.c_str());
-        }
+    // Oldest first; a clip that cannot be deleted is skipped.
+    for (size_t index = 0; index < card_clips().size();) {
+        char name[32];
+        motion::clip_name(clips.oldest_first()[index], name);
+        if (active == name || !remove_clip(name)) { ++index; continue; }
+        diagnostic_event("warning", "SD space low; oldest recording deleted");
+        ESP_LOGI(TAG, "Card full: deleted oldest clip %s", name);
         if (!sd_card::space(total, free) || free >= reserve) return free >= reserve;
     }
     return false;
@@ -179,6 +207,8 @@ public:
             set_error("Cannot create a file on the SD card");
             return false;
         }
+        motion::ClipEntry entry;
+        if (motion::parse_clip_name(name_.c_str(), entry)) card_clips().add(entry);
         first_ = last_ = first.time;
         last_sync_ = last_space_check_ = esp_timer_get_time();
         {
@@ -278,6 +308,7 @@ void record(void *) {
             {
                 Guard sd(sd_lock);
                 err = sd_card::format();
+                clips.invalidate();
             }
             {
                 Guard guard(state_lock);
@@ -294,12 +325,13 @@ void record(void *) {
         if (sd_card::state() == sd_card::State::mounted && !clip.is_open() && now >= next_check) {
             next_check = now + 2 * kSecond;
             Guard sd(sd_lock);
-            if (!sd_card::check()) next_mount = now;  // Remount as soon as a card answers.
+            if (!sd_card::check()) { next_mount = now; clips.invalidate(); }  // Remount as soon as a card answers.
         }
         const sd_card::State state = sd_card::state();
         if (state != sd_card::State::mounted && state != sd_card::State::unsupported && state != sd_card::State::formatting && now >= next_mount) {
             Guard sd(sd_lock);
             sd_card::mount();
+            clips.invalidate();  // Possibly another card: scan it on first use.
             // A live-inserted card should appear within a few seconds.
             next_mount = now + 3 * kSecond;
         }
@@ -516,25 +548,44 @@ const char *recorder_request_format() {
 }
 
 // One clip's entry: its size, and its frames, duration and picture size once
-// finished. Opens the file; call with sd_lock held.
-static cJSON *clip_item(const std::string &name, const std::string &active) {
-    const std::string path = std::string(kFolder) + "/" + name;
+// finished. A finished clip's details are read from its file once, then served
+// from the index. Call with sd_lock held.
+static cJSON *clip_item(motion::ClipEntry &clip, const std::string &active) {
+    char name[32];
+    motion::clip_name(clip, name);
     cJSON *item = cJSON_CreateObject();
-    cJSON_AddStringToObject(item, "name", name.c_str());
-    struct stat info;
-    if (stat(path.c_str(), &info) == 0) cJSON_AddNumberToObject(item, "size", double(info.st_size));
-    if (name == active) cJSON_AddBoolToObject(item, "recording", true);
-    else if (int fd = open(path.c_str(), O_RDONLY); fd >= 0) {
-        motion::AviInfo avi;
-        if (motion::read_avi_info(fd, avi)) {
-            cJSON_AddNumberToObject(item, "frames", avi.frames);
-            cJSON_AddNumberToObject(item, "duration", avi.finalized ? double(uint64_t(avi.frames) * avi.micro_per_frame / 1000) / 1000 : 0);
-            cJSON_AddNumberToObject(item, "width", avi.width);
-            cJSON_AddNumberToObject(item, "height", avi.height);
-            cJSON_AddBoolToObject(item, "complete", avi.finalized);
-        }
-        close(fd);
+    cJSON_AddStringToObject(item, "name", name);
+    const std::string path = std::string(kFolder) + "/" + name;
+    if (active == name) {
+        struct stat info;
+        if (stat(path.c_str(), &info) == 0) cJSON_AddNumberToObject(item, "size", double(info.st_size));
+        cJSON_AddBoolToObject(item, "recording", true);
+        return item;
     }
+    if (!clip.known) {
+        struct stat info;
+        if (stat(path.c_str(), &info) != 0) return item;
+        clip.size = uint32_t(info.st_size);
+        if (int fd = open(path.c_str(), O_RDONLY); fd >= 0) {
+            motion::AviInfo avi;
+            if (motion::read_avi_info(fd, avi)) {
+                clip.frames = avi.frames;
+                clip.duration_ms = avi.finalized ? uint32_t(uint64_t(avi.frames) * avi.micro_per_frame / 1000) : 0;
+                clip.width = uint16_t(avi.width);
+                clip.height = uint16_t(avi.height);
+                clip.complete = avi.finalized;
+                clip.known = true;  // Unreadable headers are retried next time.
+            }
+            close(fd);
+        }
+        if (!clip.known) { cJSON_AddNumberToObject(item, "size", double(clip.size)); return item; }
+    }
+    cJSON_AddNumberToObject(item, "size", double(clip.size));
+    cJSON_AddNumberToObject(item, "frames", clip.frames);
+    cJSON_AddNumberToObject(item, "duration", double(clip.duration_ms) / 1000);
+    cJSON_AddNumberToObject(item, "width", clip.width);
+    cJSON_AddNumberToObject(item, "height", clip.height);
+    cJSON_AddBoolToObject(item, "complete", clip.complete);
     return item;
 }
 
@@ -552,16 +603,16 @@ cJSON *recorder_list(int offset) {
     }
     Guard sd(sd_lock);
     add_card(reply);
-    std::vector<std::string> clips;
-    if (sd_card::state() == sd_card::State::mounted) clips = all_clips();
-    std::reverse(clips.begin(), clips.end());
+    const bool mounted = sd_card::state() == sd_card::State::mounted;
+    auto &index = card_clips();
+    const size_t total = mounted ? index.size() : 0;
     std::string active;
     { Guard guard(state_lock); active = active_clip; }
-    cJSON_AddNumberToObject(reply, "total", double(clips.size()));
+    cJSON_AddNumberToObject(reply, "total", double(total));
     cJSON_AddNumberToObject(reply, "offset", offset);
     cJSON_AddNumberToObject(reply, "page", kPage);
-    for (size_t i = size_t(offset); i < clips.size() && i < size_t(offset) + kPage; ++i)
-        cJSON_AddItemToArray(files, clip_item(clips[i], active));
+    for (size_t i = size_t(offset); i < total && i < size_t(offset) + kPage; ++i)
+        cJSON_AddItemToArray(files, clip_item(index.newest(i), active));
     return reply;
 }
 
@@ -572,21 +623,26 @@ cJSON *recorder_index(int offset) {
     cJSON *reply = cJSON_CreateObject();
     cJSON_AddStringToObject(reply, "type", "recording_index");
     cJSON *names = cJSON_AddArrayToObject(reply, "names");
-    std::vector<std::string> clips;
-    if (!format_requested && sd_card::state() == sd_card::State::mounted) {
+    size_t total = 0;
+    {
         Guard sd(sd_lock);
-        if (sd_card::state() == sd_card::State::mounted) clips = all_clips();
+        if (!format_requested && sd_card::state() == sd_card::State::mounted) {
+            auto &index = card_clips();
+            total = index.size();
+            char name[32];
+            for (size_t i = size_t(offset); i < total && i < size_t(offset) + kIndexPage; ++i) {
+                motion::clip_name(index.newest(i), name);
+                cJSON_AddItemToArray(names, cJSON_CreateString(name));
+            }
+        }
     }
-    std::reverse(clips.begin(), clips.end());
     {
         Guard guard(state_lock);
         if (!active_clip.empty()) cJSON_AddStringToObject(reply, "active", active_clip.c_str());
     }
-    cJSON_AddNumberToObject(reply, "total", double(clips.size()));
+    cJSON_AddNumberToObject(reply, "total", double(total));
     cJSON_AddNumberToObject(reply, "offset", offset);
     cJSON_AddNumberToObject(reply, "page", kIndexPage);
-    for (size_t i = size_t(offset); i < clips.size() && i < size_t(offset) + kIndexPage; ++i)
-        cJSON_AddItemToArray(names, cJSON_CreateString(clips[i].c_str()));
     return reply;
 }
 
@@ -598,16 +654,16 @@ cJSON *recorder_info(const cJSON *names) {
     if (format_requested || !cJSON_IsArray(names)) return reply;
     Guard sd(sd_lock);
     if (sd_card::state() != sd_card::State::mounted) return reply;
+    auto &index = card_clips();
     std::string active;
     { Guard guard(state_lock); active = active_clip; }
     int count = 0;
     const cJSON *name = nullptr;
     cJSON_ArrayForEach(name, names) {
         if (count++ >= kPage) break;
-        if (!cJSON_IsString(name) || !valid_name(name->valuestring)) continue;
-        struct stat info;
-        if (stat((std::string(kFolder) + "/" + name->valuestring).c_str(), &info) != 0) continue;
-        cJSON_AddItemToArray(files, clip_item(name->valuestring, active));
+        motion::ClipEntry key;
+        if (!cJSON_IsString(name) || !valid_name(name->valuestring) || !motion::parse_clip_name(name->valuestring, key)) continue;
+        if (motion::ClipEntry *clip = index.find(key)) cJSON_AddItemToArray(files, clip_item(*clip, active));
     }
     return reply;
 }

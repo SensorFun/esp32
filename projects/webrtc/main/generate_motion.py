@@ -12,9 +12,9 @@ import yaml
 
 # Setting -> (group, C++ type). Matches MotionSettings in motion_settings.h.
 SETTINGS = {
-    'enabled': ('detection', 'bool'), 'min_speed': ('detection', 'float'),
-    'min_area': ('detection', 'float'), 'cell': ('detection', 'int'),
-    'min_texture': ('detection', 'float'), 'blur': ('detection', 'int'),
+    'enabled': ('detection', 'bool'), 'speed': ('detection', 'float'),
+    'min_area': ('detection', 'float'), 'grid': ('detection', 'int'),
+    'min_texture': ('detection', 'float'), 'smoothing': ('detection', 'int'),
     'trigger_seconds': ('detection', 'float'), 'overlay': ('detection', 'bool'),
     'record': ('recording', 'bool'), 'post_seconds': ('recording', 'int'),
     'max_clip_seconds': ('recording', 'int'), 'overwrite_oldest': ('recording', 'bool'),
@@ -77,7 +77,14 @@ def load(root):
         if set(entries) != expected:
             raise ValueError(f'motion.yaml {group}: missing {sorted(expected - set(entries))}, unknown {sorted(set(entries) - expected)}')
         specs.update(entries)
-    return {name: setting(name, specs[name], kind) for name, (_, kind) in SETTINGS.items()}
+    settings = {name: setting(name, specs[name], kind) for name, (_, kind) in SETTINGS.items()}
+    # The firmware names these levels and halves the grid to fit small pictures.
+    if settings['smoothing']['options'] != [0, 1, 2]:
+        raise ValueError('smoothing: options must be [0, 1, 2] (off, light, strong)')
+    grid = settings['grid']['options']
+    if any(columns < 4 or columns & (columns - 1) for columns in grid) or grid[-1] > 32:
+        raise ValueError('grid: options must be powers of two from 4 to 32 columns')
+    return settings
 
 
 def generate(root):

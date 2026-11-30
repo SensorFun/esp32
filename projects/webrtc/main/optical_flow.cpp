@@ -6,8 +6,6 @@
 namespace motion {
 namespace {
 
-constexpr float kMaxFlow = 8.0f;
-
 // Source span [first, end) that output index i averages along one axis.
 inline int span_first(int i, int source, int output) { return i * source / output; }
 inline int span_end(int i, int source, int output) {
@@ -69,7 +67,7 @@ struct Track { float u, v; bool textured; };
 // object entering a flat background is still trackable. dmean removes global
 // brightness changes such as auto exposure steps.
 Track track(const Image &prev, const Image &cur, int x0, int y0, int x1, int y1,
-            float u, float v, float dmean, float min_texture) {
+            float u, float v, float dmean, float min_texture, float max_flow) {
     float gxx = 0, gxy = 0, gyy = 0;
     int n = 0;
     for (int y = y0; y < y1; ++y) {
@@ -95,8 +93,8 @@ Track track(const Image &prev, const Image &cur, int x0, int y0, int x1, int y1,
         }
         const float du = -(gyy * bx - gxy * by) / det;
         const float dv = -(gxx * by - gxy * bx) / det;
-        u = std::clamp(u + du, -kMaxFlow, kMaxFlow);
-        v = std::clamp(v + dv, -kMaxFlow, kMaxFlow);
+        u = std::clamp(u + du, -max_flow, max_flow);
+        v = std::clamp(v + dv, -max_flow, max_flow);
         if (du * du + dv * dv < 1e-4f) break;
     }
     return {u, v, true};
@@ -180,8 +178,34 @@ void GrayScaler::close_rows(int last_source_row) {
     }
 }
 
-// FlowResult::moving holds kMaxPixels / 25 cells, enough for cells of 5 px or more.
-bool valid_cell(int cell) { return cell >= 5 && cell <= 64; }
+Grid grid_size(int width, int height, int columns) {
+    int cols = std::max(1, columns);
+    while (cols > 1 && width / cols < kMinCellPixels) cols /= 2;
+    // Square-ish cells: rows follow the picture's shape, each at least kMinCellPixels tall.
+    int rows = std::max(1, int(std::lround(double(cols) * height / std::max(width, 1))));
+    rows = std::max(1, std::min(rows, height / kMinCellPixels));
+    return {cols, rows, cols < columns};
+}
+
+FlowParams scaled_params(int width, int height, int columns, float speed_percent, int smoothing,
+                         float min_texture, float min_area, float interval) {
+    FlowParams params;
+    params.columns = columns;
+    const Grid grid = grid_size(width, height, columns);
+    const float cell = float(width) / grid.cols;
+    // Single-level flow cannot follow a shift much larger than its window;
+    // allow at least the previous fixed 8 px, more for larger cells.
+    params.max_flow = std::max(8.0f, cell);
+    // Minimum speed is per second, but sensor noise is per frame: at 10
+    // analysed frames per second, 4 px/s would be 0.4 px per frame, and on a
+    // still 160x120 ESP32-CAM picture that marked 3% of cells as moving.
+    const float flow = speed_percent / 100.0f * width * interval;
+    params.min_flow = std::min(std::max(flow, kNoiseFlow), 0.75f * params.max_flow);
+    params.blur = smoothing <= 0 ? 0 : std::clamp(int(std::lround(cell * 0.1f * smoothing)), 1, kMaxBlur);
+    params.min_texture = min_texture;
+    params.min_area = min_area;
+    return params;
+}
 
 OpticalFlow::OpticalFlow() : own_(size_t(kMaxPixels) * 2), prev_(own_.data()), cur_(own_.data() + kMaxPixels) {}
 
@@ -198,10 +222,10 @@ bool OpticalFlow::process(int width, int height, const FlowParams &params, FlowR
         result.cols = result.rows = 0; result.moving.fill(0); primed_ = false;
         return false;
     }
-    const int cell = valid_cell(params.cell) ? params.cell : 8;
-    box_blur(cur_, width, height, std::clamp(params.blur, 0, 2), cooperate);
-    // Cells of about `cell` pixels tile the whole frame, whatever its size.
-    result.cols = std::max(1, width / cell); result.rows = std::max(1, height / cell);
+    box_blur(cur_, width, height, std::clamp(params.blur, 0, kMaxBlur), cooperate);
+    // The grid's cells tile the whole frame, whatever its size.
+    const Grid grid = grid_size(width, height, params.columns);
+    result.cols = grid.cols; result.rows = grid.rows;
     result.moving.fill(0);
     if (!primed_ || width != width_ || height != height_) {
         width_ = width; height_ = height;
@@ -220,7 +244,7 @@ bool OpticalFlow::process(int width, int height, const FlowParams &params, FlowR
             const int x0 = col * width / result.cols, x1 = (col + 1) * width / result.cols;
             // One level is enough: detection only needs flow above min_flow,
             // and large motions still exceed it when underestimated.
-            Track fine = track(prev, cur, x0, y0, x1, y1, 0, 0, dmean, params.min_texture);
+            Track fine = track(prev, cur, x0, y0, x1, y1, 0, 0, dmean, params.min_texture, params.max_flow);
             if (!fine.textured) continue;
             const float magnitude = std::sqrt(fine.u * fine.u + fine.v * fine.v);
             if (magnitude >= params.min_flow) {

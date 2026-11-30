@@ -12,16 +12,25 @@ name: motion
 detection:
   # Analyse the camera continuously, even with no viewer connected.
   enabled: {default: true, switch: true}
-  # Analysis-image pixels per second that mark a cell as moving.
-  min_speed: {default: 4, range: [0.25, 40, 0.25]}
+  # Detection settings mean the same at every camera resolution. Motion is
+  # analysed on a 1/8-scale image (80 x 60 for 640 x 480), so they are given as
+  # shares of the picture rather than analysis pixels.
+  #
+  # Percent of the picture width per second that marks a cell as moving.
+  # (5 %/s is 4 analysis px/s at 640 x 480, the previous default.)
+  speed: {default: 5, range: [0.5, 50, 0.5]}
   # Percent of cells that must move to report motion.
   min_area: {default: 1, range: [1, 30, 0.5]}
-  # Analysis grid cell size in analysis-image pixels.
-  cell: {default: 8, options: [5, 8, 10, 20]}
+  # Grid columns across the picture; rows follow its shape (8 -> 8 x 6 at 4:3).
+  # A cell needs at least 5 analysis pixels, so 8 columns need 320 x 240,
+  # 16 need 640 x 480 and 32 need 1280 wide; smaller pictures use the largest
+  # grid that fits.
+  grid: {default: 8, options: [4, 8, 16, 32]}
   # Flat cells below this texture are skipped.
   min_texture: {default: 5, range: [0, 50, 0.5]}
-  # Blur radius in pixels before measuring flow.
-  blur: {default: 1, range: [0, 2, 1]}
+  # Blur before measuring flow, in proportion to the cell size:
+  # 0 off, 1 light (~10% of a cell), 2 strong (~20%).
+  smoothing: {default: 1, options: [0, 1, 2]}
   # Seconds motion must last before recording starts.
   trigger_seconds: {default: 1, range: [0.1, 10.9, 0.1]}
   # Highlight moving cells over the picture.

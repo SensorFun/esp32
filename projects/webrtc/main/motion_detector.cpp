@@ -63,17 +63,10 @@ FrameResult Detector::analyze(const uint8_t *jpeg, size_t size, int64_t captured
     interval = have_previous_ ? std::clamp(float(captured - previous_time_) / 1e6f, 0.02f, 5.0f) : 0.2f;
     previous_time_ = captured;
     have_previous_ = true;
-    FlowParams params;
-    params.cell = s.cell;
-    // Minimum speed is per second, but sensor noise is per frame: at 10
-    // analysed frames per second, 4 px/s would be 0.4 px per frame, and on a
-    // still 160x120 ESP32-CAM picture that marked 3% of cells as moving.
-    params.min_flow = std::max(s.min_speed * interval, kNoiseFlow);
-    params.min_texture = s.min_texture;
-    params.blur = s.blur;
-    params.min_area = s.min_area;
+    params = scaled_params(analysis_width, analysis_height, s.grid, s.speed, s.smoothing,
+                           s.min_texture, s.min_area, interval);
     if (!flow_.process(analysis_width, analysis_height, params, flow, cooperate)) return FrameResult::priming;
-    speed = flow.mean_flow / interval;
+    speed = flow.mean_flow / interval * 100.0f / analysis_width;
     return FrameResult::analyzed;
 }
 }  // namespace motion

@@ -34,11 +34,6 @@ struct Activity {
 // leaves room for 4:2:0 and larger tables.
 struct JpegWorkspace { alignas(void *) uint8_t bytes[10240]; };
 
-// A cell must shift at least this many analysis pixels between frames to move,
-// whatever the minimum speed. Measured on a still scene with the ESP32-CAM:
-// 0.6 px per frame left 0-0.3% of cells moving, 0.4 px left 3%.
-constexpr float kNoiseFlow = 0.6f;
-
 enum class FrameResult { invalid, priming, analyzed };
 
 class Detector {
@@ -49,7 +44,9 @@ public:
     FrameResult analyze(const uint8_t *jpeg, size_t size, int64_t captured,
                         const MotionSettings &s, Cooperate cooperate = nullptr);
     FlowResult flow;
-    float interval = 0, speed = 0;
+    FlowParams params;  // The pixel parameters used for the last analysed frame.
+    float interval = 0;
+    float speed = 0;    // Mean speed of moving cells, percent of the picture width per second.
     int analysis_width = 0, analysis_height = 0;
 private:
     OpticalFlow flow_;

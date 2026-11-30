@@ -14,9 +14,9 @@ int main(int argc, char **argv) {
         const std::string key = argv[i];
         const float value = std::stof(argv[i + 1]);
         if (key == "enabled") settings.enabled = value != 0;
-        else if (key == "cell") settings.cell = int(value);
-        else if (key == "blur") settings.blur = int(value);
-        else if (key == "min_speed") settings.min_speed = value;
+        else if (key == "grid") settings.grid = int(value);
+        else if (key == "smoothing") settings.smoothing = int(value);
+        else if (key == "speed") settings.speed = value;
         else if (key == "min_texture") settings.min_texture = value;
         else if (key == "min_area") settings.min_area = value;
         else if (key == "trigger_seconds") settings.trigger_seconds = value;

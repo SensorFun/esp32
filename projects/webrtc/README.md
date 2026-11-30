@@ -288,17 +288,29 @@ If the reservation fails, the camera logs the failure and can still record.
   uses the luma DC coefficient for each 8 × 8 block. Live streaming allows
   up to eight analyses per second. With streaming off, each finished
   analysis can admit the next frame at the camera and CPU's available rate.
-  Single-level optical flow then runs over a grid of cells of about
-  **Cell size** pixels that tiles the whole image (`main/optical_flow.cpp`), with global
-  brightness changes removed. Speeds, cell size and smoothing are in analysis-image
-  pixels, so a resolution change also changes how much of the scene they cover.
-  A cell moves when its speed reaches **Minimum speed** (analysis pixels per second;
-  the detector converts it using the measured time between analysed frames, so
-  the achieved analysis rate does not change sensitivity). A cell must also shift at
-  least 0.6 analysis pixels between analysed frames because sensor noise is per frame.
-  Motion is reported when
-  **Moving area** percent of cells move (1-30%). Flat cells below **Minimum texture** are
-  ignored. **Method** lists the available detectors; optical flow is the first.
+  Single-level optical flow then runs over a grid of cells that tiles the whole
+  image (`main/optical_flow.cpp`), with global brightness changes removed.
+  The detection settings are relative to the picture, so they mean the same at
+  every camera resolution:
+  - **Grid** is the number of columns (4, 8, 16 or 32; default 8); rows follow the
+    picture's shape, so 8 columns is 8 × 6 at 4:3 and 8 × 5 at 16:9. A cell needs at
+    least 5 analysis pixels, so 8 columns need 320 × 240, 16 need 640 × 480 and 32 need
+    1280 wide. At a smaller resolution the largest grid that fits is used; the tab
+    shows the grid in use (such as **Grid 8 × 6**) and says when it is capped.
+  - **Minimum speed** is a percentage of the picture width per second (default 5 %/s,
+    which is 4 analysis px/s at 640 × 480). The detector converts it using the measured
+    time between analysed frames, so the achieved analysis rate does not change
+    sensitivity. A cell must also shift at least 0.6 analysis pixels between analysed
+    frames because sensor noise is per pixel and per frame.
+  - **Smoothing** (Off, Light, Strong) blurs the analysis image by about 10% or 20% of a
+    cell side, so it scales with the grid and the resolution.
+
+  Motion is reported when **Moving area** percent of cells move (1-30%). Flat cells
+  below **Minimum texture** are ignored. The speed shown while detecting is also in
+  % of the picture width per second. **Method** lists the available detectors;
+  optical flow is the first. Settings saved by firmware from before the relative grid
+  (`cell`, `min_speed`, `blur`, in analysis pixels) are not carried over; those boards
+  start with the defaults above.
 - **Show motion in preview** draws the moving cells, MOTION, and REC over the live picture.
 - **Recording settings** are in the **SD card recording** tab, above the recordings;
   their Save and Reset to Default affect only those fields, as the Motion detection
@@ -320,7 +332,12 @@ If the reservation fails, the camera logs the failure and can still record.
   controls. Everything travels over the same encrypted channel, and live capture
   pauses while a clip downloads. `recording_index` sends every clip name (200 per
   message) for the tabs and timelines, and `recording_info` sends up to 25 named
-  clips' details for the open date. Clips are Motion-JPEG AVI files that
+  clips' details for the open date. The viewer asks for these only while the SD card
+  recording tab is open; a clip finishing while the tab is closed just marks the list
+  for reloading when you return. The camera scans the card once per mount into a
+  compact index in PSRAM (8 bytes per clip, plus each finished clip's details once
+  read), kept up to date as clips are created and deleted, so listing a card with
+  thousands of clips no longer holds up the video. Clips are Motion-JPEG AVI files that
   play in VLC and most desktop players. The browser player also plays clips cut short
   by a power loss; data is synced to the card every 3 seconds.
 - **Play mode.** While a clip is open on the SD card recording tab (loading or

@@ -50,23 +50,47 @@ private:
     bool ok_ = false;
 };
 
+// Pixel-level parameters for one analysis image. scaled_params derives them from
+// the user's settings, which are relative to the picture.
 struct FlowParams {
-    int cell = 8;              // Approximate square cell side in analysis pixels; cells tile the whole frame.
-    float min_flow = 0.5f;     // Pixels per analysed frame that count as moving.
+    int columns = 8;           // Requested grid columns; see grid_size.
+    float min_flow = 0.5f;     // Analysis pixels per analysed frame that count as moving.
+    float max_flow = 8.0f;     // Largest flow tracked, in analysis pixels per frame.
     float min_texture = 4.0f;  // Minimum structure-tensor eigenvalue per pixel; flat cells are skipped.
-    int blur = 1;              // Box blur radius applied before gradients (0-2).
+    int blur = 1;              // Box blur radius in analysis pixels, applied before gradients (0-kMaxBlur).
     float min_area = 2.0f;     // Percentage of cells that must move to report motion.
 };
+
+// Optical flow needs at least this many analysis pixels per cell side.
+constexpr int kMinCellPixels = 5;
+constexpr int kMaxBlur = 8;
+// A cell must shift at least this many analysis pixels between frames to move,
+// whatever the minimum speed. Measured on a still scene with the ESP32-CAM:
+// 0.6 px per frame left 0-0.3% of cells moving, 0.4 px left 3%.
+constexpr float kNoiseFlow = 0.6f;
+
+// The grid for a width x height analysis image. Columns are halved until each
+// cell is at least kMinCellPixels wide (so 16 columns need 80 analysis pixels,
+// a 640-wide camera image); rows follow the picture's shape. `capped` is true
+// when fewer columns than requested fit.
+struct Grid { int cols, rows; bool capped; };
+Grid grid_size(int width, int height, int columns);
+
+// Pixel parameters for one analysed frame from settings that are relative to
+// the picture, so detection means the same at every resolution:
+//   speed_percent: percent of the picture width per second that moves a cell;
+//   smoothing: 0 off, 1 light, 2 strong blur, about 10% or 20% of a cell side;
+//   interval: seconds since the previous analysed frame.
+FlowParams scaled_params(int width, int height, int columns, float speed_percent, int smoothing,
+                         float min_texture, float min_area, float interval);
 
 struct FlowResult {
     bool motion = false;
     float area = 0;           // Percentage of all cells moving.
-    float mean_flow = 0;      // Mean flow magnitude of moving cells, pixels per frame.
+    float mean_flow = 0;      // Mean flow magnitude of moving cells, analysis pixels per frame.
     int cols = 0, rows = 0;
     std::array<uint8_t, kMaxPixels / 25> moving{};  // First cols * rows entries are valid.
 };
-
-bool valid_cell(int cell);
 
 // Single-level optical flow over a grid of cells. The first frame of a given
 // size only primes the detector and reports no motion.

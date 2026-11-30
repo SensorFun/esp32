@@ -7,11 +7,13 @@
 struct MotionSettings {
     bool enabled = motion_config::enabled;
     int method = 0;              // Index into the detection method list.
-    float min_speed = motion_config::min_speed;  // Analysis-image pixels per second, independent of the analysis rate.
+    // Detection settings are relative to the picture, so they mean the same at
+    // every resolution (see motion::scaled_params in optical_flow.h).
+    float speed = motion_config::speed;          // Percent of the picture width per second.
     float min_area = motion_config::min_area;    // Percent of cells.
-    int cell = motion_config::cell;
+    int grid = motion_config::grid;              // Grid columns; rows follow the picture's shape.
     float min_texture = motion_config::min_texture;
-    int blur = motion_config::blur;
+    int smoothing = motion_config::smoothing;    // 0 off, 1 light, 2 strong; scales with the cell size.
     float trigger_seconds = motion_config::trigger_seconds;
     bool overlay = motion_config::overlay;
     bool record = motion_config::record;

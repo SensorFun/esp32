@@ -31,9 +31,10 @@ class MotionConfigTests(unittest.TestCase):
     def test_workspace_defaults_are_embedded(self):
         header = generate_motion.generate(ROOT)
         self.assertIn('constexpr float min_area = 1.0f;', header)
-        self.assertIn('constexpr float min_speed = 4.0f;', header)
+        self.assertIn('constexpr float speed = 5.0f;', header)
         self.assertIn('constexpr Range min_area_range{1.0, 30.0, 0.5};', header)
-        self.assertIn('constexpr int cell_options[] = {5, 8, 10, 20};', header)
+        self.assertIn('constexpr int grid_options[] = {4, 8, 16, 32};', header)
+        self.assertIn('constexpr int smoothing_options[] = {0, 1, 2};', header)
         self.assertIn('constexpr bool record = true;', header)
 
     def test_edited_default_reaches_the_header(self):
@@ -44,9 +45,12 @@ class MotionConfigTests(unittest.TestCase):
         cases = {
             'off grid': ('detection', 'min_area', {'default': 1.2, 'range': [1, 30, 0.5]}),
             'out of range': ('detection', 'trigger_seconds', {'default': 11, 'range': [0.1, 10.9, 0.1]}),
-            'not an option': ('detection', 'cell', {'default': 7, 'options': [5, 8, 10, 20]}),
+            'not an option': ('detection', 'grid', {'default': 7, 'options': [4, 8, 16, 32]}),
+            'grid not a power of two': ('detection', 'grid', {'default': 8, 'options': [4, 8, 12]}),
+            'grid too fine': ('detection', 'grid', {'default': 8, 'options': [8, 64]}),
+            'unnamed smoothing level': ('detection', 'smoothing', {'default': 1, 'options': [0, 1, 2, 3]}),
             'switch default': ('recording', 'record', {'default': 1, 'switch': True}),
-            'number as switch': ('detection', 'blur', {'default': True, 'switch': True}),
+            'number as switch': ('detection', 'speed', {'default': True, 'switch': True}),
             'fractional integer': ('recording', 'post_seconds', {'default': 10, 'range': [1, 300, 0.5]}),
             'two kinds': ('detection', 'min_texture', {'default': 5, 'range': [0, 50, 0.5], 'options': [5]}),
         }
@@ -59,10 +63,15 @@ class MotionConfigTests(unittest.TestCase):
                 self.data[group][key] = original
 
     def test_missing_and_unknown_settings_fail(self):
-        del self.data['detection']['blur']
-        with self.assertRaisesRegex(ValueError, 'blur'):
+        del self.data['detection']['smoothing']
+        with self.assertRaisesRegex(ValueError, 'smoothing'):
             self.generate()
-        self.data['detection']['blur'] = {'default': 1, 'range': [0, 2, 1]}
+        self.data['detection']['smoothing'] = {'default': 1, 'options': [0, 1, 2]}
+        # Settings from before the relative grid are rejected, not silently kept.
+        self.data['detection']['cell'] = {'default': 8, 'options': [5, 8, 10, 20]}
+        with self.assertRaisesRegex(ValueError, 'cell'):
+            self.generate()
+        del self.data['detection']['cell']
         self.data['recording']['record_fps'] = {'default': 5, 'range': [1, 30, 1]}
         with self.assertRaisesRegex(ValueError, 'record_fps'):
             self.generate()

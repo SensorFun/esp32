@@ -54,7 +54,7 @@ with console, sync_playwright() as p:
         check('n=>frames>n', before)
 
     try:
-        motion({'enabled': True, 'blur': 2, 'cell': 5})
+        motion({'enabled': True, 'smoothing': 2, 'grid': 16})
         page.get_by_role('tab', name='Camera settings', exact=True).click()
         for iteration in range(args.rounds):
             for size in metadata['resolutions']:

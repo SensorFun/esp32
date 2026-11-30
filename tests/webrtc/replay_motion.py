@@ -18,7 +18,7 @@ MAIN = ROOT / "projects/webrtc/main"
 DEFAULT_CLIP = ROOT / "tests/data/motion/camera-2026-11-23_14-59-34.avi"
 # Motion settings returned by motion_get. Recording/UI fields do not affect the detector.
 RANGES = {
-    "blur": (0, 2, 1), "min_speed": (0.25, 40, 0.25),
+    "speed": (0.5, 50, 0.5),
     "min_texture": (0, 50, 0.5), "min_area": (1, 30, 0.5), "trigger_seconds": (0.1, 10.9, 0.1),
 }
 # Settings from older firmware (analysis_fps, pre_seconds) are accepted and ignored.
@@ -36,8 +36,10 @@ def profile_args(values):
         if key == "enabled":
             valid = type(value) is bool
             value = int(value) if valid else value
-        elif key == "cell":
-            valid = type(value) in (int, float) and value in (5, 8, 10, 20)
+        elif key == "grid":
+            valid = type(value) is int and value in (4, 8, 16, 32)
+        elif key == "smoothing":
+            valid = type(value) is int and value in (0, 1, 2)
         elif key in RANGES and type(value) in (int, float) and math.isfinite(value):
             low, high, step = RANGES[key]
             ticks = (value - low) / step
