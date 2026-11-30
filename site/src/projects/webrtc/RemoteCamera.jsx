@@ -9,34 +9,48 @@ import '../../../../projects/common/camera_ui/logs.js';
 import '../../../../projects/common/camera_ui/motion.js';
 
 const cameraCookie = 'esp32_camera_mac';
+const savedCamerasKey = 'esp32_saved_cameras';
 // How long a refused ("busy") connect keeps retrying: longer than the camera's
 // 15-second takeover of a silent session (PEER_TAKEOVER_US in main.cpp).
 const BUSY_RETRY_MS = 25000;
 const BUSY_RETRY_INTERVAL_MS = 3000;
 const formatMac = value => normalizeMac(value).match(/../g).join(':').toUpperCase();
-function savedCamera() {
+function validCamera(value) {
+  try { return formatMac(value); } catch { return ''; }
+}
+function readSavedCameras() {
+  let saved = [];
+  try {
+    const values = JSON.parse(localStorage.getItem(savedCamerasKey));
+    if (Array.isArray(values)) saved = [...new Set(values.map(validCamera).filter(Boolean))];
+  } catch { /* Storage may be disabled or contain invalid data. */ }
+  if (saved.length) return saved;
   try {
     const value = document.cookie.split('; ').find(cookie => cookie.startsWith(cameraCookie + '='));
-    return value ? formatMac(decodeURIComponent(value.slice(cameraCookie.length + 1))) : '';
-  } catch { return ''; }
+    const legacy = value && validCamera(decodeURIComponent(value.slice(cameraCookie.length + 1)));
+    return legacy ? [legacy] : [];
+  } catch { return []; }
 }
 // The camera from a link such as /projects/webrtc/A1B2C3D4E5F6 (shown after Wi-Fi setup).
 function linkedCamera() {
   const match = currentRoute().match(/^\/projects\/webrtc\/([^/]+)\/?$/);
   try { return match ? formatMac(decodeURIComponent(match[1])) : ''; } catch { return ''; }
 }
-function rememberCamera(value) {
+function storeSavedCameras(cameras) {
   try {
-    const mac = value.trim() ? formatMac(value) : '';
-    const path = base;  // Site-wide, as when every page lived at the base with a #route.
-    document.cookie = `${cameraCookie}=${encodeURIComponent(mac)}; Path=${path}; Max-Age=${mac ? 31536000 : 0}; SameSite=Lax${window.location.protocol === 'https:' ? '; Secure' : ''}`;
-  } catch { /* Invalid input or blocked cookies must not prevent camera access. */ }
+    localStorage.setItem(savedCamerasKey, JSON.stringify(cameras));
+    document.cookie = `${cameraCookie}=; Path=${base}; Max-Age=0; SameSite=Lax`;
+  } catch { /* Keep the in-memory list if browser storage is blocked. */ }
 }
 
 export function RemoteCamera({ onSessionState }) {
-  const [camera, setCamera] = useState(() => linkedCamera() || savedCamera());
-  useEffect(() => { rememberCamera(camera); }, [camera]);
-  const [password, setPassword] = useState('');
+  const [cameras, setCameras] = useState(readSavedCameras);
+  const [camera, setCamera] = useState(() => linkedCamera() || cameras[0] || '');
+  useEffect(() => {
+    if (document.cookie.split('; ').some(cookie => cookie.startsWith(cameraCookie + '='))) {
+      storeSavedCameras(readSavedCameras());
+    }
+  }, []);
   const [status, setStatus] = useState('');
   const [state, setState] = useState('idle');
   const [settings, setSettings] = useState(null);
@@ -47,9 +61,7 @@ export function RemoteCamera({ onSessionState }) {
   const clipPlaying = useRef(false);
   const image = useRef(null);
   const connection = useRef(null);
-  // Only a non-extractable key derived from the password is kept, so Connect
-  // can reconnect; the typed password is cleared as soon as Connect starts.
-  // The camera, not this page, checks the proof made with that key.
+  // Keep a non-extractable key for reconnects.
   const savedAccess = useRef(null);
   const settingsPanel = useRef(null);
   const root = useRef(null);
@@ -107,21 +119,56 @@ export function RemoteCamera({ onSessionState }) {
   }
   useEffect(() => () => { generation.current++; onSessionState('idle'); const session = connection.current; if (session) { clearInterval(session.heartbeat); clearTimeout(session.timeout); session.socket?.close({ notifyPeer: Boolean(session.peer) }); session.peer?.close(); if (session.url) URL.revokeObjectURL(session.url); } }, []);
   function command(message) { const channel = connection.current?.channel; if (connection.current?.authenticated && channel?.readyState === 'open') channel.send(JSON.stringify(message)); }
-  async function connect(attempt = 0, busyUntil = null) {
-    let secret = password;
-    setPassword('');
+  function rememberCamera(mac) {
+    const next = [...new Set([mac, ...readSavedCameras(), ...cameras])];
+    setCameras(next);
+    storeSavedCameras(next);
+  }
+  function selectCamera(event) {
+    const { value, form } = event.currentTarget;
+    if (!value || value === validCamera(camera)) return;
+    form.elements.namedItem('password').value = '';
+    savedAccess.current = null;
+    setCamera(value);
+    setStatus('');
+  }
+  function submit(event) {
+    event.preventDefault();
+    if (state !== 'idle') return;
+    const fields = event.currentTarget.elements;
+    const mac = validCamera(fields.namedItem('username').value);
+    if (!mac) { setStatus('Enter the camera Wi-Fi MAC address (six hexadecimal pairs).'); return; }
+    const passwordField = fields.namedItem('password');
+    const secret = passwordField.value;
+    const access = savedAccess.current;
+    if (!secret && access?.id !== normalizeMac(mac).toUpperCase()) {
+      setStatus('Enter the camera password.');
+      passwordField.focus();
+      return;
+    }
+    let credential = null;
+    if (secret && typeof window.PasswordCredential === 'function' && navigator.credentials?.store) {
+      try { credential = new window.PasswordCredential({ id: mac, password: secret }); }
+      catch { /* Autofill is still available through the form fields. */ }
+    }
+    passwordField.value = '';
+    setCamera(mac);
+    connect(mac, secret, credential);
+  }
+  async function connect(mac, secret = '', credential = null, attempt = 0, busyUntil = null) {
     stop();
     const current = generation.current;
     const alive = () => current === generation.current;
     setState('connecting'); setStatus('Finding private camera room…');
     let access;
     try {
-      access = secret ? await deriveCameraAccess(camera, secret) : savedAccess.current;
+      const pending = secret ? deriveCameraAccess(mac, secret) : savedAccess.current;
       secret = '';
+      access = await pending;
       if (!access) throw Error('Enter the camera password.');
-      savedAccess.current = access;
     } catch (error) { if (alive()) stop(error.message); return; }
     if (!alive()) return;
+    savedAccess.current = access;
     let socket;
     try {
       socket = new Signaling(access.room, 'wss://signalserver.sensorfun.net/viewer');
@@ -144,6 +191,11 @@ export function RemoteCamera({ onSessionState }) {
           } else if (message.type === 'auth_ok') {
             if (session.authenticated || !verifyServer(message.signature, session.expectedSignature)) throw Error('Camera identity verification failed');
             session.authenticated = true; session.expectedSignature = null;
+            rememberCamera(mac);
+            if (credential) {
+              navigator.credentials.store(credential).catch(() => {});
+              credential = null;
+            }
             if (logs.current) logs.current.connected = true;
             startAuthenticated();
           } else if (message.type === 'auth_error') { savedAccess.current = null; throw Error(message.error || 'Camera authentication failed'); }
@@ -235,7 +287,7 @@ export function RemoteCamera({ onSessionState }) {
             if (!alive() || !['failed', 'closed'].includes(peer.connectionState)) return;
             // The camera's connection setup occasionally fails at once; retry
             // once with the derived key before reporting it.
-            if (!session.authenticated && attempt === 0 && savedAccess.current) { stop('Connection failed; retrying…'); connect(1); return; }
+            if (!session.authenticated && attempt === 0 && savedAccess.current) { stop('Connection failed; retrying…'); connect(mac, '', credential, 1); return; }
             stop('WebRTC connection closed');
           };
           let offerSent = false;
@@ -278,7 +330,7 @@ export function RemoteCamera({ onSessionState }) {
           clearTimeout(session.timeout);
           session.socket.close();
           setStatus('Camera is still closing a previous session; retrying…');
-          session.timeout = setTimeout(() => { if (alive()) connect(attempt, until); }, BUSY_RETRY_INTERVAL_MS);
+          session.timeout = setTimeout(() => { if (alive()) connect(mac, '', credential, attempt, until); }, BUSY_RETRY_INTERVAL_MS);
           return;
         }
       }
@@ -290,20 +342,31 @@ export function RemoteCamera({ onSessionState }) {
   // takes the selected resolution's size, so it matches the stream it replaces.
   const blankSize = settings?.resolutions?.find(size => size.value === settings.resolution) || { width: 640, height: 480 };
   const blank = settings?.stream_images === 0 && !clip;
+  const selected = validCamera(camera);
   return <section className="remote-camera" data-state={state} ref={root}>
     {/* One compact bar: the credentials while disconnected, a slim "Connected" line afterwards. */}
     <div className="rtc-panel remote-connection" data-state={state}><h2 className="sr-only">Remote camera</h2>
-      <form className="remote-bar" onSubmit={event => { event.preventDefault(); if (camera && (password || savedAccess.current) && state === 'idle') connect(); }}>
+      <form className="remote-bar" method="post" autoComplete="on" onSubmit={submit}>
         <Icon name="signal" />
         {state === 'connected'
           ? <span key="connected" className="remote-connected"><i aria-hidden="true" />Connected · {camera}</span>
-          : <Fragment key="credentials"><label className="sr-only" htmlFor="camera-mac">Camera MAC address</label><input id="camera-mac" value={camera} placeholder="Camera MAC address" autoComplete="off" spellCheck="false" disabled={state !== 'idle'} onChange={e => { savedAccess.current = null; setCamera(e.target.value); }} />
-            <label className="sr-only" htmlFor="camera-access-password">Camera password</label><input id="camera-access-password" type="password" placeholder="Camera password" autoComplete="current-password" value={password} disabled={state !== 'idle'} onChange={e => setPassword(e.target.value)} /></Fragment>}
+          : <Fragment key="credentials">
+            {cameras.length > 0 && <select aria-label="Saved cameras" value={cameras.includes(selected) ? selected : ''} disabled={state !== 'idle'} onChange={selectCamera}>
+              <option value="" disabled>Saved cameras</option>
+              {cameras.map(mac => <option key={mac} value={mac}>{mac}</option>)}
+            </select>}
+            <label className="sr-only" htmlFor="camera-mac">Camera MAC address</label>
+            <input id="camera-mac" name="username" value={camera} placeholder="Camera MAC address" autoComplete="username" autoCapitalize="none" spellCheck="false" required disabled={state !== 'idle'} onChange={e => { savedAccess.current = null; setCamera(e.target.value); }} />
+            <label className="sr-only" htmlFor="camera-access-password">Camera password</label>
+            <input id="camera-access-password" name="password" type="password" placeholder="Camera password" autoComplete="current-password" disabled={state !== 'idle'} />
+          </Fragment>}
         {/* Separate keys: reusing one element would switch the clicked Disconnect
             button to type=submit mid-click, and the form would reconnect. */}
         {state === 'idle'
-          ? <button key="connect" type="submit" className="button rtc-primary" aria-label="Connect camera" disabled={(!password && !savedAccess.current) || !camera}>Connect</button>
+          ? <button key="connect" type="submit" className="button rtc-primary" aria-label="Connect camera">Connect</button>
           : <button key="disconnect" type="button" className="button rtc-secondary" onClick={() => stop()}>Disconnect</button>}
+        {state === 'idle' && selected && !cameras.includes(selected) &&
+          <button type="button" className="button rtc-secondary" onClick={() => { setCamera(selected); rememberCamera(selected); }}>Save camera</button>}
       </form>
       <p role="status" className="remote-status" data-testid="remote-status">{status}</p>
     </div>

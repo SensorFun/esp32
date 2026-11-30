@@ -55,6 +55,36 @@ with sync_playwright() as p:
         expect(page.get_by_role('heading', name='ESP32 projects', exact=True)).to_be_visible()
     assert not errors, errors
 
+    # Saved MAC addresses are usernames. Password fields are handed to the
+    # browser's autofill and cleared when a different saved camera is selected.
+    for width in (320, 768, 1440):
+        context = browser.new_context(viewport={'width': width, 'height': 900})
+        page = context.new_page()
+        page.goto(urljoin(args.url.split('#')[0], 'projects/webrtc'))
+        username = page.get_by_label('Camera MAC address', exact=True)
+        password = page.get_by_label('Camera password', exact=True)
+        expect(username).to_have_attribute('name', 'username')
+        expect(username).to_have_attribute('autocomplete', 'username')
+        expect(password).to_have_attribute('name', 'password')
+        expect(password).to_have_attribute('autocomplete', 'current-password')
+        for mac in ('020000000001', '02-00-00-00-00-02'):
+            username.fill(mac)
+            page.get_by_role('button', name='Save camera', exact=True).click()
+        page.reload()
+        saved = page.get_by_role('combobox', name='Saved cameras', exact=True)
+        expect(saved).to_have_value('02:00:00:00:00:02')
+        expect(saved.locator('option')).to_have_text(['Saved cameras', '02:00:00:00:00:02', '02:00:00:00:00:01'])
+        password.fill('synthetic-test-vector')
+        saved.select_option('02:00:00:00:00:01')
+        expect(username).to_have_value('02:00:00:00:00:01')
+        expect(password).to_have_value('')
+        assert page.evaluate("JSON.parse(localStorage.getItem('esp32_saved_cameras'))") == ['02:00:00:00:00:02', '02:00:00:00:00:01']
+        assert saved.bounding_box()['height'] >= 44
+        assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
+        if width <= 600:
+            assert saved.evaluate('(select) => parseFloat(getComputedStyle(select).fontSize) >= 16')
+        context.close()
+
     # Flasher: fake Web Serial ports, synthetic firmware packages served by route,
     # and a synthetic build folder; no board is contacted.
     workspace = Path(__file__).resolve().parents[2]
