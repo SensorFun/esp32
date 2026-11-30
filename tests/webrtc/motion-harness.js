@@ -48,7 +48,7 @@
     if (detail.op === 'motion_get') deliver({ type: 'motion', fields, values: state.values, defaults });
     else if (detail.op === 'motion_set') { state.values = { ...state.values, ...detail.settings }; deliver({ type: 'motion', fields, values: state.values, defaults, live: true }); }
     else if (detail.op === 'motion_apply') { state.values = { ...state.values, ...detail.settings }; deliver({ type: 'motion', fields, values: state.values, defaults, saved: true }); }
-    else if (detail.op === 'motion_reset') { state.values = { ...defaults }; deliver({ type: 'motion', fields, values: state.values, defaults, saved: true }); }
+    else if (detail.op === 'motion_reset') { state.values = { ...defaults }; deliver({ type: 'motion', fields, values: state.values, defaults, live: true }); }
     else if (detail.op === 'recordings') deliver(list());
     // Newest first, like the firmware; details only for the names asked for.
     else if (detail.op === 'recording_index') deliver({ type: 'recording_index', names: state.files.map(file => file.name).slice(detail.offset, detail.offset + 200), total: state.files.length, offset: detail.offset, page: 200 });

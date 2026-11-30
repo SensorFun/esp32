@@ -698,6 +698,15 @@ with sync_playwright() as p:
         expect(recording.get_by_role('spinbutton', name='Keep recording', exact=True)).to_have_value('5')
         assert page.evaluate("motionHarness.state.values.speed") == 7.5
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='motion_reset').length") == 0
+        # Reset applies live only; Save keeps the defaults.
+        last = page.evaluate("motionHarness.state.commands.at(-1)")
+        assert last['op'] == 'motion_set' and last['settings']['post_seconds'] == 5 and 'speed' not in last['settings'], last
+        expect(recording.get_by_text('Defaults applied. Select Save to keep them after reboot.', exact=True)).to_be_visible()
+        saves = page.evaluate("motionHarness.state.commands.filter(c=>c.op==='motion_apply').length")
+        recording.get_by_role('button', name='Save', exact=True).click()
+        expect(recording.get_by_text('Recording settings saved on camera.', exact=True)).to_be_visible()
+        assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='motion_apply').length") == saves + 1
+        assert page.evaluate("motionHarness.state.commands.at(-1).settings.post_seconds") == 5
         overlay = page.locator('sensorfan-motion-overlay')
         expect(overlay.get_by_text('MOTION', exact=True)).to_be_visible()
         # Motion that should record without a usable card is flagged over the picture.

@@ -503,8 +503,11 @@ cJSON *motion_command(const cJSON *request) {
     }
     if (!strcmp(op->valuestring, "motion_get")) return describe();
     if (!strcmp(op->valuestring, "motion_reset")) {
-        MotionSettings defaults;
-        return save(defaults);
+        // Live, like camera reset_defaults: motion_apply saves.
+        use(MotionSettings{});
+        cJSON *reply = describe();
+        cJSON_AddBoolToObject(reply, "live", true);
+        return reply;
     }
     // motion_set applies live until reboot, like camera "set"; motion_apply also saves.
     const bool live = !strcmp(op->valuestring, "motion_set");

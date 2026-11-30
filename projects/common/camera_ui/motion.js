@@ -178,7 +178,7 @@ function defineElements() {
       }
       return settings;
     }
-    reset() { this.description = null; this.status = null; this.analysisSize = null; this.captureWidth = 0; this.hasCaptureSize = false; this.dirty = false; this.pending = false; this.hidden = true; this.shadowRoot.innerHTML = ''; }
+    reset() { this.description = null; this.status = null; this.analysisSize = null; this.captureWidth = 0; this.hasCaptureSize = false; this.dirty = false; this.pending = false; this.resetting = false; this.hidden = true; this.shadowRoot.innerHTML = ''; }
     handle(message) {
       if (message.type === 'settings') {
         const size = message.resolutions?.find(item => item.value === (message.capture_resolution ?? message.resolution));
@@ -190,6 +190,14 @@ function defineElements() {
         this.description = message;
         this.hidden = false;
         const idle = 'Changes apply right away. Select Save to keep them after reboot.';
+        if (message.live && this.resetting) {
+          // Reset applies the defaults live; they stay unsaved until Save.
+          this.pending = this.resetting = false;
+          if (message.error) { this.setBusy(false); this.say(message.error); return; }
+          this.dirty = true;
+          this.render('Defaults applied. Select Save to keep them after reboot.');
+          return;
+        }
         if (message.live) { if (this.dirty) this.say(message.error || 'Live changes. Select Save to keep them after reboot.'); return; }
         // Replies to another panel's save: keep unsaved edits, otherwise show the camera's values.
         // After a resolution change the choices themselves change (the grids
@@ -413,10 +421,12 @@ function defineElements() {
         send({ op: 'motion_apply', settings: this.collect() });
       };
       form.querySelector('button[type=button]').onclick = () => {
-        // A one-group panel restores only its own fields from the camera's defaults.
+        // Applies the panel's own fields' defaults live, without saving, as
+        // the camera settings' Reset does; Save keeps them after reboot.
         const defaults = description.defaults;
-        if (!single || !defaults) { send({ op: 'motion_reset' }); return; }
-        send({ op: 'motion_apply', settings: Object.fromEntries(this.fields().filter(field => field.name in defaults).map(field => [field.name, defaults[field.name]])) });
+        if (this.pending || !defaults) return;
+        this.pending = this.resetting = true; this.setBusy(true); this.say('Applying defaults…');
+        command(this, { op: 'motion_set', settings: Object.fromEntries(this.fields().filter(field => field.name in defaults).map(field => [field.name, defaults[field.name]])) });
       };
     }
   }

@@ -315,7 +315,8 @@ If the reservation fails, the camera logs the failure and can still record.
 - **Show motion in preview** draws the moving cells, MOTION, and REC over the live picture.
 - **Recording settings** are in the **SD card recording** tab, above the recordings;
   their Save and Reset to Default affect only those fields, as the Motion detection
-  tab's do for detection. Recording needs motion detection on.
+  tab's do for detection. Reset to Default applies the defaults live, like the camera
+  settings' Reset; select Save to keep them after reboot. Recording needs motion detection on.
   Recording starts after motion lasts **Motion duration** seconds. It includes
   no frames from before the trigger, continues **Keep recording** seconds after
   motion stops, and splits at **Maximum clip length**. Clips use the selected camera

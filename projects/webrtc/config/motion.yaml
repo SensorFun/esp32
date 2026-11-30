@@ -6,8 +6,8 @@
 #   options: [...]           -> a list of numbers
 #   range: [min, max, step]  -> a number on that grid; default on the grid
 # Settings a user saved on the camera take precedence over these defaults;
-# "Reset to Default" in the Motion tab, or flashing with clear_nvs=true,
-# brings them back.
+# "Reset to Default" in the Motion tab applies these live (Save keeps them
+# after reboot); flashing with clear_nvs=true brings them back for good.
 name: motion
 detection:
   # Analyse the camera continuously, even with no viewer connected.
