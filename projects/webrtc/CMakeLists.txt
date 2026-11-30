@@ -40,6 +40,19 @@ endif()
 string(REPLACE "${camera_isr_literals}"
     [=[cam_event==CAM_IN_SUC_EOF_EVENT ? DRAM_STR("EV-EOF-OVF") : DRAM_STR("EV-VSYNC-OVF")]=]
     camera_hal_text "${camera_hal_text}")
+
+# The GC0308 sends raw pixels. The direct PSRAM DMA path reports the expected
+# raw frame length even when bytes were lost. The internal DMA path checks the
+# received size before handing the frame to the JPEG encoder.
+set(camera_psram_selection "cam_obj->psram_mode = g_psram_dma_mode;")
+string(FIND "${camera_hal_text}" "${camera_psram_selection}" camera_psram_selection_at)
+if(camera_psram_selection_at EQUAL -1)
+    message(FATAL_ERROR "esp32-camera changed its DMA mode selection; check the GC0308 raw capture path")
+endif()
+string(REPLACE "${camera_psram_selection}"
+    "cam_obj->psram_mode = g_psram_dma_mode && sensor_pid != GC0308_PID;"
+    camera_hal_text "${camera_hal_text}")
+
 file(WRITE "${camera_hal_fixed}.new" "${camera_hal_text}")
 configure_file("${camera_hal_fixed}.new" "${camera_hal_fixed}" COPYONLY)  # Rewrites only on change.
 get_target_property(camera_sources ${camera_lib} SOURCES)
