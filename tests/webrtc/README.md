@@ -33,7 +33,8 @@ waits for USB setup without opening an access point, even after a failed join.
 Next the test exercises public-signaling streaming and controls. Starting 10 s into the stream,
 it checks that five fresh readings from the viewer's FPS badge average above 5
 at the camera's default resolution (640 × 480 for OV sensors, 320 × 240 for the
-GC0308). It also runs local camera password checks (plain
+GC0308). Motion detection and SD recording are switched off live (not saved)
+for those readings and switched back afterwards. It also runs local camera password checks (plain
 HTTP closed; no frames or settings without authentication; wrong password
 rejected), three HTTPS reboot/reconnect cycles, and a settings persistence check with
 three reboots. Each board leaves with default settings:

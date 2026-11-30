@@ -131,7 +131,7 @@ def fill_and_save_motion(panel, settings):
                 throw Error(`Invalid form value for ${name}`);
         }
         const sent = panel.collect();
-        window.motion = null;
+        window.motionAck = null;
         panel.shadowRoot.querySelector('button[type=submit]').click();
         return sent;
     }""", settings)
@@ -174,12 +174,16 @@ with sync_playwright() as p, ExitStack() as serial_handles:
         connect_local(page, password)
         page.evaluate("""() => {
             window.snapshot = null;
-            window.motion = null;
+            window.motion = window.motionAck = null;
             channel.addEventListener('message', ({data}) => {
                 if (typeof data !== 'string') return;
                 const reply = JSON.parse(data);
                 if (reply.type === 'settings' || reply.type === 'error') window.snapshot = reply;
                 if (reply.type === 'motion') window.motion = reply;
+                // Kept apart: a panel's own motion_get (sent when the
+                // analysis size changes) can answer right after a Save
+                // and would replace the acknowledgement in window.motion.
+                if (reply.type === 'motion' && (reply.saved || reply.live || reply.error)) window.motionAck = reply;
             });
             command({op: 'get'});
         }""")
@@ -235,14 +239,14 @@ with sync_playwright() as p, ExitStack() as serial_handles:
     def click_motion(page, group, button, acknowledgement):
         selector, tab = MOTION_PANELS[group]
         open_tab(page, tab)
-        page.evaluate('window.motion = null')
+        page.evaluate('window.motionAck = null')
         page.locator(selector).get_by_role('button', name=button, exact=True).click()
         return motion_reply(page, tab, button, acknowledgement)
 
 
     def motion_reply(page, tab, button, acknowledgement):
-        wait_js(page, "ack => window.motion?.[ack] === true || Boolean(window.motion?.error)", arg=acknowledgement, timeout=20000)
-        reply = page.evaluate('window.motion')
+        wait_js(page, "ack => window.motionAck?.[ack] === true || Boolean(window.motionAck?.error)", arg=acknowledgement, timeout=20000)
+        reply = page.evaluate('window.motionAck')
         assert reply.get(acknowledgement) is True and not reply.get('error'), f'{tab} {button} failed: {reply.get("error")}'
         return reply
 

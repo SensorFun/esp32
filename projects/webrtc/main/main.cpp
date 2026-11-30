@@ -1166,6 +1166,10 @@ extern "C" void app_main() {
     // Provisioning generates the shared identity before opening its server.
     ESP_ERROR_CHECK(app.setup());
     ESP_ERROR_CHECK(media_lib_add_default_adapter());
+    // Every frame is encrypted on the data channel. AES-128-GCM uses the
+    // chip's AES accelerator; the library's default, ChaCha20-Poly1305, runs
+    // in software. Browsers all offer AES-128-GCM for WebRTC.
+    ESP_ERROR_CHECK(esp_peer_set_dtls_cipher_pref(ESP_PEER_DTLS_CIPHER_AES_GCM) == 0 ? ESP_OK : ESP_ERR_INVALID_ARG);
     remote_start();
     mutex = xSemaphoreCreateRecursiveMutex();
     ESP_ERROR_CHECK(mutex ? ESP_OK : ESP_ERR_NO_MEM);

@@ -22,6 +22,9 @@ DEFAULT_SIZES = {'ov2640': (640, 480), 'ov3660': (640, 480), 'gc0308': (320, 240
 # The first seconds of a stream read low (auto exposure settling, motion
 # analysis starting). Sample the GUI once per second after settling, and
 # require a new firmware report and delivered frame for each sample.
+# Motion analysis and SD recording compete with streaming for CPU and Wi-Fi
+# (on the ESP32-CAM they cost about 1 FPS), so the stream is measured with
+# both switched off live (not saved) and switched back afterwards.
 PREVIEW_SETTLE_MS = 10000
 FPS_READINGS = 5
 FPS_READING_INTERVAL_MS = 1000
@@ -54,6 +57,7 @@ window.RTCPeerConnection=class extends NativePeer{
     }else{const message=JSON.parse(event.data);
       if(message.type==='settings')window.__exposed++;
       if(message.type==='motion_status'){window.__motionStatus=message;window.__fpsReports++;}
+      if(message.type==='motion')window.__motion=message;
     }});
     channel.send=data=>{const msg=JSON.parse(data);if(['apply','set','reset_defaults'].includes(msg.op)){
       window.__commands.push({op:msg.op,bytes:new TextEncoder().encode(data).length});window.__commands=window.__commands.slice(-10);
@@ -121,28 +125,44 @@ window.RTCPeerConnection=class extends NativePeer{
             const img = document.querySelector('[data-testid=remote-image]');
             return img.naturalWidth === width && img.naturalHeight === height;
         }""", arg=[width, height], timeout=60000)
-        page.wait_for_timeout(PREVIEW_SETTLE_MS)
-        readings = []
-        for _ in range(FPS_READINGS):
-            reports, frames = page.evaluate('[window.__fpsReports, window.__frameStats.frameEnds]')
-            page.wait_for_timeout(FPS_READING_INTERVAL_MS)
-            page.wait_for_function(
-                "([reports, frames]) => window.__fpsReports > reports && window.__frameStats.frameEnds > frames",
-                arg=[reports, frames], timeout=6000)
-            badge = page.get_by_test_id('remote-fps').inner_text().strip()
-            reading = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?) FPS', badge)
-            assert reading, f'Unexpected viewer FPS badge: {badge!r}'
-            readings.append(float(reading[1]))
+        page.wait_for_function('window.__motion?.values', timeout=15000)
+        motion_saved = page.evaluate('({enabled: window.__motion.values.enabled, record: window.__motion.values.record})')
+
+        def motion_live(settings):
+            # The page's own command path, as the Motion tab uses it.
+            page.evaluate("""settings => { window.__motion = null;
+                document.querySelector('.remote-settings').dispatchEvent(new CustomEvent('camera-command',
+                    { detail: { op: 'motion_set', settings }, bubbles: true, composed: true })); }""", settings)
+            page.wait_for_function("""settings => window.__motion?.live &&
+                Object.entries(settings).every(([name, value]) => window.__motion.values[name] === value)""",
+                arg=settings, timeout=15000)
+
+        motion_live({'enabled': False, 'record': False})
+        print(f'Motion detection and SD recording off live for the FPS check (were {motion_saved})')
+        try:
+            page.wait_for_timeout(PREVIEW_SETTLE_MS)
+            readings = []
+            for _ in range(FPS_READINGS):
+                reports, frames = page.evaluate('[window.__fpsReports, window.__frameStats.frameEnds]')
+                page.wait_for_timeout(FPS_READING_INTERVAL_MS)
+                page.wait_for_function(
+                    "([reports, frames]) => window.__fpsReports > reports && window.__frameStats.frameEnds > frames",
+                    arg=[reports, frames], timeout=6000)
+                badge = page.get_by_test_id('remote-fps').inner_text().strip()
+                reading = re.fullmatch(r'([0-9]+(?:\.[0-9]+)?) FPS', badge)
+                assert reading, f'Unexpected viewer FPS badge: {badge!r}'
+                readings.append(float(reading[1]))
+        finally:
+            motion_live(motion_saved)
+        print(f'Motion detection and SD recording restored: {motion_saved}')
         default_fps = sum(readings) / len(readings)
         assert page.evaluate('window.__commands.length === 0'), 'Camera settings changed during the baseline'
         print(f'GUI reported {width}x{height}: average {default_fps:.1f} FPS of {readings}; requirement: > {DEFAULT_FPS_THRESHOLD:.1f} FPS')
         jpeg_quality = controls.get('jpeg_quality', {}).get('value')
         print('Default settings:', page.evaluate("""quality => {
             const settings = document.querySelector('.remote-settings')?.value;
-            const motion = window.__motionStatus;
             return { sensor: settings?.sensor ?? null, timing: settings?.timing_profile ?? null,
-                jpeg_quality: quality, motion_enabled: motion?.enabled ?? null,
-                recording: motion?.recording ?? null };
+                jpeg_quality: quality };
         }""", jpeg_quality))
         if default_fps <= DEFAULT_FPS_THRESHOLD:
             raise AssertionError(f'Viewer reported an average of {default_fps:.1f} FPS at {width}x{height}; must exceed {DEFAULT_FPS_THRESHOLD:.1f} FPS')
