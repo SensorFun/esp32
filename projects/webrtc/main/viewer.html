@@ -29,6 +29,7 @@ const encoder=new TextEncoder();
 // and the board, not the page, decides whether the proof matches its stored
 // verifier. The page keeps only a non-extractable key derived from the
 // password (for reconnects); the typed password is cleared at once.
+const cameraIterations=105000;
 const hex=bytes=>Array.from(bytes,byte=>byte.toString(16).padStart(2,'0')).join('');
 function unhex(value,length){if(typeof value!=='string'||value.length!==length*2||!/^[a-f\d]+$/i.test(value))throw Error('Invalid authentication response');return Uint8Array.from(value.match(/../g),pair=>parseInt(pair,16));}
 function fingerprint(sdp){if((sdp.match(/a=fingerprint:/gi)||[]).length!==1)throw Error('Ambiguous WebRTC certificate fingerprints');const value=/^a=fingerprint:sha-256 ([a-f\d:]+)\r?$/im.exec(sdp)?.[1].replace(/:/g,'').toLowerCase();if(!value||value.length!==64)throw Error('Missing WebRTC certificate fingerprint');return value;}
@@ -37,13 +38,13 @@ async function deriveAccess(secret,camera){
  const bytes=encoder.encode(secret);
  const salt=await crypto.subtle.digest('SHA-256',encoder.encode('camera-kdf-v2\n'+camera));
  const input=await crypto.subtle.importKey('raw',bytes,'PBKDF2',false,['deriveBits']);bytes.fill(0);
- const root=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:210000},input,256));
+ const root=new Uint8Array(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt,iterations:cameraIterations},input,256));
  const key=await crypto.subtle.importKey('raw',root,{name:'HMAC',hash:'SHA-256'},false,['sign']);root.fill(0);
  return {camera,key};
 }
 async function createProof(challenge,offer,answer){
  if(!globalThis.crypto?.subtle)throw Error('Open this page over HTTPS to enter the camera password');
- if(!/^[A-F\d]{12}$/.test(challenge.camera)||challenge.algorithm!=='camera-scram-sha256-v2'||challenge.iterations!==210000)throw Error('Unsupported camera authentication');
+ if(!/^[A-F\d]{12}$/.test(challenge.camera)||challenge.algorithm!=='camera-scram-sha256-v2'||challenge.iterations!==cameraIterations)throw Error('Unsupported camera authentication');
  unhex(challenge.salt,16);unhex(challenge.nonce,32);
  if(password){const secret=password;password='';access=await deriveAccess(secret,challenge.camera);}
  if(access?.camera!==challenge.camera)throw Error('Enter the camera password');

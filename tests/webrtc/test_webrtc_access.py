@@ -33,8 +33,8 @@ int main() {
     assert(fingerprint("x" + sdp.substr(5)).empty());
     assert(fingerprint("v=0\r\na=fingerprint:sha-256 AB\r\n").empty());
     assert(fingerprint("v=0\r\na=fingerprint:sha-1 " + cert).empty());
-    assert(transcript("020000000001", "salt", 210000, "nonce", "offer", "answer") ==
-        "camera-scram-v2\n020000000001\nsalt\n210000\nnonce\noffer\nanswer");
+    assert(transcript("020000000001", "salt", 105000, "nonce", "offer", "answer") ==
+        "camera-scram-v2\n020000000001\nsalt\n105000\nnonce\noffer\nanswer");
 }
 '''
         with tempfile.TemporaryDirectory() as directory:
@@ -59,7 +59,7 @@ vm.runInContext(SNIPPET + ';globalThis.viewer={createProof,verified,setExpected:
 const fp = side => Array.from({ length: 32 }, (_, i) => ((i * 7 + side) & 255).toString(16).padStart(2, '0').toUpperCase()).join(':');
 const offer = `v=0\r\na=fingerprint:sha-256 ${fp(1)}\r\n`, answer = `v=0\r\na=fingerprint:sha-256 ${fp(2)}\r\n`;
 const challenge = { type: 'auth_challenge', algorithm: 'camera-scram-sha256-v2', camera: '020000000001',
-  salt: '00112233445566778899aabbccddeeff', nonce: 'ab'.repeat(32), iterations: 210000 };
+  salt: '00112233445566778899aabbccddeeff', nonce: 'ab'.repeat(32), iterations: 105000 };
 const password = 'synthetic-test-vector';
 const viewer = context.viewer;
 await assert.rejects(viewer.createProof(challenge, offer, answer), /Enter the camera password/);

@@ -4,7 +4,7 @@
 #include "esp_err.h"
 
 namespace camera_access {
-constexpr uint32_t ITERATIONS = 210000;
+constexpr uint32_t ITERATIONS = 105000;
 struct Record {
     uint32_t version = 2, iterations = ITERATIONS;
     uint8_t salt[16]{}, stored_key[32]{}, server_key[32]{}, room_digest[16]{};

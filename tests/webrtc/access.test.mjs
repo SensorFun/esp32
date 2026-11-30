@@ -5,7 +5,7 @@ import { normalizeMac, roomForMac, deriveCameraAccess, createProof, verifyServer
 globalThis.crypto ??= webcrypto;
 const hmac = (key, value) => createHmac('sha256', key).update(value).digest();
 const digest = value => createHash('sha256').update(value).digest();
-const challenge = { algorithm: 'camera-scram-sha256-v2', salt: '00'.repeat(16), nonce: '01'.repeat(32), iterations: 210000 };
+const challenge = { algorithm: 'camera-scram-sha256-v2', salt: '00'.repeat(16), nonce: '01'.repeat(32), iterations: 105000 };
 const offer = `v=0\r\na=fingerprint:sha-256 ${Array(32).fill('AB').join(':')}\r\n`;
 const answer = offer.replaceAll('AB', 'CD');
 // Synthetic test credentials and locally administered MACs, never user data.
@@ -18,7 +18,7 @@ test('MAC normalization rejects malformed identifiers', () => {
 });
 test('secret room matches independent PBKDF2/HMAC calculation and stays stable', async () => {
   const access = await deriveCameraAccess(camera, password);
-  const root = pbkdf2Sync(password, digest(`camera-kdf-v2\n${camera}`), 210000, 32, 'sha256');
+  const root = pbkdf2Sync(password, digest(`camera-kdf-v2\n${camera}`), 105000, 32, 'sha256');
   assert.equal(access.room, hmac(root, `camera-room-v1\n${camera}`).subarray(0, 16).toString('hex').toUpperCase());
   assert.match(access.room, /^[A-F0-9]{32}$/);
   assert.equal((await deriveCameraAccess('02:00:00:00:00:01', password)).room, access.room);
@@ -30,8 +30,8 @@ test('secret room matches independent PBKDF2/HMAC calculation and stays stable',
 test('domain-separated authentication matches independent calculation; nonces and certificates prevent replay', async () => {
   const access = await deriveCameraAccess(camera, password);
   const result = await createProof(password, camera, challenge, offer, answer, access);
-  const text = ['camera-scram-v2', camera, challenge.salt, 210000, challenge.nonce, 'ab'.repeat(32), 'cd'.repeat(32)].join('\n');
-  const root = pbkdf2Sync(password, digest(`camera-kdf-v2\n${camera}`), 210000, 32, 'sha256');
+  const text = ['camera-scram-v2', camera, challenge.salt, 105000, challenge.nonce, 'ab'.repeat(32), 'cd'.repeat(32)].join('\n');
+  const root = pbkdf2Sync(password, digest(`camera-kdf-v2\n${camera}`), 105000, 32, 'sha256');
   const salted = hmac(root, `camera-auth-v2\n${challenge.salt}`);
   const client = hmac(salted, 'Client Key'), stored = digest(client), signature = hmac(stored, text);
   assert.equal(result.proof, Buffer.from(client.map((value, index) => value ^ signature[index])).toString('hex'));

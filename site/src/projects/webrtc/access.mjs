@@ -1,4 +1,5 @@
 const encoder = new TextEncoder();
+const CAMERA_ITERATIONS = 105000;
 export function normalizeMac(value) {
   const text = value.trim();
   if (!/^(?:[a-f\d]{12}|(?:[a-f\d]{2}:){5}[a-f\d]{2}|(?:[a-f\d]{2}-){5}[a-f\d]{2})$/i.test(text)) throw Error('Enter the camera Wi-Fi MAC address (six hexadecimal pairs).');
@@ -17,7 +18,7 @@ export function fingerprint(sdp) {
   return value;
 }
 export function transcript(room, challenge, offer, answer) {
-  if (!/^[A-F\d]{12}$/.test(room) || challenge.algorithm !== 'camera-scram-sha256-v2' || challenge.iterations !== 210000) throw Error('Unsupported camera authentication');
+  if (!/^[A-F\d]{12}$/.test(room) || challenge.algorithm !== 'camera-scram-sha256-v2' || challenge.iterations !== CAMERA_ITERATIONS) throw Error('Unsupported camera authentication');
   unhex(challenge.salt, 16); unhex(challenge.nonce, 32);
   return encoder.encode(['camera-scram-v2', room, challenge.salt, challenge.iterations, challenge.nonce, fingerprint(offer), fingerprint(answer)].join('\n'));
 }
@@ -33,7 +34,7 @@ export async function deriveCameraAccess(camera, password) {
   const salt = await crypto.subtle.digest('SHA-256', encoder.encode(`camera-kdf-v2\n${id}`));
   const input = await crypto.subtle.importKey('raw', bytes, 'PBKDF2', false, ['deriveBits']);
   bytes.fill(0);
-  const root = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 210000 }, input, 256));
+  const root = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: CAMERA_ITERATIONS }, input, 256));
   const room = hex((await hmac(root, `camera-room-v1\n${id}`)).slice(0, 16)).toUpperCase();
   const key = await crypto.subtle.importKey('raw', root, { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
   root.fill(0);

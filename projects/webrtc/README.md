@@ -434,8 +434,10 @@ password. The signaling API secret stays on the server and in camera firmware.
 Remote viewing requires the MAC and the camera password chosen during provisioning;
 local viewing requires the password (the board's page reads the MAC from the
 challenge). The ESP32 sends no JPEG frames or settings and rejects commands until password
-authentication succeeds. It stores a salted PBKDF2-HMAC-SHA256 verifier (210,000
-iterations), never the password. The data-channel challenge/response uses the
+authentication succeeds. It stores a salted PBKDF2-HMAC-SHA256 verifier with
+105,000 iterations. After upgrading from firmware that used a different iteration
+count, save the camera password again through USB provisioning. The data-channel
+challenge/response uses the
 [SCRAM key/proof construction](https://www.rfc-editor.org/rfc/rfc5802.html#section-3)
 with SHA-256. This is a project-specific JSON protocol, not an RFC SCRAM wire
 implementation. Its transcript binds a random challenge, camera room, salt,
