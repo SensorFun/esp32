@@ -30,7 +30,7 @@ recording:
   # Store a clip on the SD card while motion lasts.
   record: {default: true, switch: true}
   # Seconds to keep recording after motion stops.
-  post_seconds: {default: 5, range: [1, 300, 1]}
+  post_seconds: {default: 5, range: [1, 60, 1]}
   # Longer motion continues in a new clip (seconds).
   max_clip_seconds: {default: 120, range: [10, 900, 1]}
   # Replace the oldest clips when the card is full; otherwise stop recording.
