@@ -1,6 +1,12 @@
-"""Capture settings or verify one save and a return to factory defaults.
+"""Capture settings, or verify saving, Reset to Default and factory defaults.
 
-Run the persistence check on a freshly provisioned USB camera.
+The persistence check, on a freshly provisioned USB camera, uses each panel's
+own buttons (Camera settings, Motion detection, SD card recording):
+1. changes every setting, saves it, and checks it after a reboot;
+2. selects Reset to Default, checks the defaults apply live, and checks that
+   a reboot without Save brings the saved settings back;
+3. selects Reset to Default and Save, and checks the defaults after a reboot.
+--reset-defaults only resets and saves all three panels (cleanup).
 
 Settings snapshots contain no Wi-Fi credentials, passwords, or camera images.
 """
@@ -23,7 +29,7 @@ parser.add_argument('--browser', help='Chromium executable; otherwise use Playwr
 parser.add_argument('--snapshot', type=Path)
 parser.add_argument('--capture', action='store_true')
 parser.add_argument('--reset-defaults', action='store_true',
-                    help='Only select Reset to Default and Save (cleanup after a failed run)')
+                    help='Only select Reset to Default and Save in every panel (cleanup after a failed run)')
 add_password_argument(parser)
 args = parser.parse_args()
 if args.capture and args.snapshot is None:
@@ -59,7 +65,8 @@ def changed_settings(metadata):
     changed = dict(current)
     # Prefer modest resolutions and nearby numeric values to keep the test
     # independent of extreme sensor modes and exposure limits.
-    resolutions = sorted(metadata['resolutions'], key=lambda size: size['width'] * size['height'])
+    # At least 320 wide, so motion analysis (1/8 scale) still offers several grids.
+    resolutions = sorted(metadata['resolutions'], key=lambda size: (size['width'] < 320, size['width'] * size['height']))
     changed['resolution'] = different((size['value'] for size in resolutions), current['resolution'], 'resolution')
     if 'stream_images' in current:
         changed['stream_images'] = 1 - current['stream_images']
@@ -73,6 +80,63 @@ def changed_settings(metadata):
     return changed
 
 
+# Motion settings live in two panels, each in its own tab.
+MOTION_PANELS = {'detection': ('#motion-panel', 'Motion detection'), 'recording': ('#recording-panel', 'SD card recording')}
+
+
+def motion_values(reply, group=None):
+    names = [field['name'] for field in reply['fields'] if group is None or field['group'] == group]
+    return {name: reply['values'][name] for name in names}
+
+
+def group_of(values, reply, group):
+    names = {field['name'] for field in reply['fields'] if field['group'] == group}
+    return {name: value for name, value in values.items() if name in names}
+
+
+def changed_motion(reply):
+    """A different valid value for every motion setting the camera offers."""
+    changed, fixed = {}, []
+    for field in reply['fields']:
+        name, current = field['name'], reply['values'][field['name']]
+        if field['type'] == 'boolean':
+            changed[name] = not current
+        elif field['type'] == 'select':
+            others = [option['value'] for option in field['options'] if option['value'] != current]
+            changed[name] = others[0] if others else current
+            if not others:
+                fixed.append(name)
+        else:
+            digits = len(str(field['step']).partition('.')[2])
+            up = round(current + field['step'], digits)
+            changed[name] = up if up <= field['max'] else round(current - field['step'], digits)
+    if fixed:
+        print(f'Motion settings with a single choice at this resolution, kept: {", ".join(fixed)}', flush=True)
+    return changed
+
+
+def fill_and_save_motion(panel, settings):
+    # Set the panel's controls without input events (which apply live), then
+    # select its Save button in the same step, before any camera message can
+    # redraw the form. Returns collect(), which is what Save sends.
+    return panel.evaluate("""(panel, settings) => {
+        const form = panel.shadowRoot.querySelector('form');
+        for (const [name, value] of Object.entries(settings)) {
+            const control = form.elements[name], field = panel.description.fields.find(item => item.name === name);
+            if (!control || !field || control.disabled) throw Error(`Missing editable motion setting ${name}`);
+            if (field.type === 'boolean') control.checked = value;
+            else if (field.type === 'select') control.value = String(field.options.findIndex(option => option.value === value));
+            else control.value = String(value);
+            if (field.type !== 'boolean' && (control.value === '' || control.value === '-1' || !control.checkValidity()))
+                throw Error(`Invalid form value for ${name}`);
+        }
+        const sent = panel.collect();
+        window.motion = null;
+        panel.shadowRoot.querySelector('button[type=submit]').click();
+        return sent;
+    }""", settings)
+
+
 def assert_settings(actual, expected, stage):
     differences = {
         name: {'expected': expected.get(name), 'reported': actual.get(name)}
@@ -82,9 +146,10 @@ def assert_settings(actual, expected, stage):
     assert not differences, f'{stage}: {differences}'
 
 
-def fill_settings(panel, settings):
-    # Set the form's values without emitting input events. Its actual Save
-    # button then submits all settings together through the viewer.
+def fill_and_save_settings(panel, settings):
+    # Set the form's values without emitting input events, then select its
+    # Save button in the same step: the viewer refreshes settings
+    # periodically, and a refresh in between would redraw the form.
     panel.evaluate("""(panel, settings) => {
         for (const [name, value] of Object.entries(settings)) {
             const input = panel.shadowRoot.querySelector(`[name="${name}"]`);
@@ -94,6 +159,8 @@ def fill_settings(panel, settings):
             if (input.type !== 'checkbox' && (input.value !== String(value) || !input.checkValidity()))
                 throw Error(`Invalid form value for ${name}`);
         }
+        window.snapshot = null;
+        panel.shadowRoot.querySelector('button[type=submit]').click();
     }""", settings)
 
 
@@ -107,10 +174,12 @@ with sync_playwright() as p, ExitStack() as serial_handles:
         connect_local(page, password)
         page.evaluate("""() => {
             window.snapshot = null;
+            window.motion = null;
             channel.addEventListener('message', ({data}) => {
                 if (typeof data !== 'string') return;
                 const reply = JSON.parse(data);
                 if (reply.type === 'settings' || reply.type === 'error') window.snapshot = reply;
+                if (reply.type === 'motion') window.motion = reply;
             });
             command({op: 'get'});
         }""")
@@ -122,23 +191,94 @@ with sync_playwright() as p, ExitStack() as serial_handles:
         wait_js(page, "!document.querySelector('#connect').disabled")
         page.close()
 
+    consoles = []
+
+    def reboot(page):
+        # One reader per port: close the previous reboot's console first.
+        while consoles:
+            consoles.pop().close()
+        url, _, console = reboot_from_diagnostics(page, args.port)
+        consoles.append(console)
+        serial_handles.callback(console.close)
+        page.close()
+        assert url == args.url, f'After reboot the board serves {url}, not the advertised link {args.url}'
+        return connect()
+
+    def open_tab(page, name):
+        page.get_by_role('tab', name=name, exact=True).click()
+
     def click_settings(page, button, acknowledgement):
+        open_tab(page, 'Camera settings')
         page.evaluate('window.snapshot = null')
         page.locator('#settings-panel').get_by_role('button', name=button, exact=True).click()
+        return settings_reply(page, button, acknowledgement)
+
+
+    def settings_reply(page, button, acknowledgement):
         wait_js(page, "ack => window.snapshot?.[ack] === true || window.snapshot?.type === 'error'",
                 arg=acknowledgement, timeout=20000)
         reply = page.evaluate('window.snapshot')
         assert reply.get(acknowledgement) is True, f'{button} failed: {reply.get("error")}'
         return values(reply)
 
+    def camera_values(page):
+        page.evaluate("window.snapshot = null; command({op: 'get'})")
+        wait_js(page, "window.snapshot?.type === 'settings'")
+        return values(page.evaluate('window.snapshot'))
+
+    def motion_get(page):
+        # Also refreshes both panels' choices, which follow the resolution.
+        page.evaluate("window.motion = null; command({op: 'motion_get'})")
+        wait_js(page, "window.motion?.type === 'motion' && !window.motion.saved && !window.motion.live")
+        return page.evaluate('window.motion')
+
+    def click_motion(page, group, button, acknowledgement):
+        selector, tab = MOTION_PANELS[group]
+        open_tab(page, tab)
+        page.evaluate('window.motion = null')
+        page.locator(selector).get_by_role('button', name=button, exact=True).click()
+        return motion_reply(page, tab, button, acknowledgement)
+
+
+    def motion_reply(page, tab, button, acknowledgement):
+        wait_js(page, "ack => window.motion?.[ack] === true || Boolean(window.motion?.error)", arg=acknowledgement, timeout=20000)
+        reply = page.evaluate('window.motion')
+        assert reply.get(acknowledgement) is True and not reply.get('error'), f'{tab} {button} failed: {reply.get("error")}'
+        return reply
+
+    def reset_all(page, save, camera_defaults=None, motion_defaults=None):
+        """Reset to Default in every panel, then Save each when asked.
+
+        Checks the results against the given defaults; cleanup after a failed
+        run passes none, since the board may still hold the test's settings.
+        Returns the camera and motion defaults the panels applied."""
+        camera_reset = click_settings(page, 'Reset to Default', 'reset')
+        if camera_defaults is not None:
+            assert_settings(camera_reset, camera_defaults, 'Camera reset acknowledgement')
+        # The camera is back at its default resolution; refresh the motion choices for it.
+        motion_reset = motion_get(page)['defaults']
+        if motion_defaults is not None:
+            assert_settings(motion_reset, motion_defaults, 'Motion defaults at the default resolution')
+        for group, (selector, tab) in MOTION_PANELS.items():
+            reply = click_motion(page, group, 'Reset to Default', 'live')
+            expected = group_of(motion_reset, reply, group)
+            assert_settings(motion_values(reply, group), expected, f'{tab} reset acknowledgement')
+            assert_settings(page.locator(selector).evaluate('panel => panel.collect()'), expected, f'{tab} form after reset')
+        assert_settings(motion_values(motion_get(page)), motion_reset, 'Motion settings after reset')
+        if save:
+            assert_settings(click_settings(page, 'Save', 'saved'), camera_reset, 'Saved camera defaults')
+            for group, (_, tab) in MOTION_PANELS.items():
+                reply = click_motion(page, group, 'Save', 'saved')
+                assert_settings(motion_values(reply, group), group_of(motion_reset, reply, group), f'{tab} saved defaults')
+        return camera_reset, motion_reset
+
     page = connect()
     metadata = page.evaluate('window.snapshot')
     defaults = values(metadata)
     if args.reset_defaults:
-        click_settings(page, 'Reset to Default', 'reset')
-        click_settings(page, 'Save', 'saved')
+        reset_all(page, save=True)
         close(page)
-        print('Camera settings reset to defaults and saved', flush=True)
+        print('Camera and motion settings reset to defaults and saved', flush=True)
     elif args.capture:
         args.snapshot.parent.mkdir(parents=True, exist_ok=True)
         args.snapshot.write_text(json.dumps(defaults))
@@ -146,19 +286,42 @@ with sync_playwright() as p, ExitStack() as serial_handles:
         close(page)
         print('Captured existing camera settings without credentials or images.')
     else:
+        # A freshly provisioned board starts with the defaults.
+        start = motion_get(page)
+        motion_defaults = start['defaults']
+        assert_settings(motion_values(start), motion_defaults, 'Motion settings before the test')
+        # 1. Change every setting in every panel, save with its Save button, reboot.
         expected = changed_settings(metadata)
-        fill_settings(page.locator('#settings-panel'), expected)
-        assert_settings(click_settings(page, 'Save', 'saved'), expected, 'Save acknowledgement')
-        url, _, console = reboot_from_diagnostics(page, args.port)
-        serial_handles.callback(console.close)
-        page.close()
-        assert url == args.url, f'After reboot the board serves {url}, not the advertised link {args.url}'
-        page = connect()
-        assert_settings(values(page.evaluate('window.snapshot')), expected, 'Settings after reboot')
-        print(f'PASS: all {len(expected)} camera settings changed and persisted through one reboot', flush=True)
+        open_tab(page, 'Camera settings')
+        fill_and_save_settings(page.locator('#settings-panel'), expected)
+        assert_settings(settings_reply(page, 'Save', 'saved'), expected, 'Save acknowledgement')
+        described = motion_get(page)
+        expected_motion = changed_motion(described)
+        for group, (selector, tab) in MOTION_PANELS.items():
+            open_tab(page, tab)
+            wanted = group_of(expected_motion, described, group)
+            assert_settings(fill_and_save_motion(page.locator(selector), wanted), wanted, f'{tab} values sent by Save')
+            reply = motion_reply(page, tab, 'Save', 'saved')
+            assert_settings(motion_values(reply, group), wanted, f'{tab} save acknowledgement')
+        page = reboot(page)
+        assert_settings(camera_values(page), expected, 'Camera settings after reboot')
+        assert_settings(motion_values(motion_get(page)), expected_motion, 'Motion settings after reboot')
+        moved = sum(expected_motion[name] != start['values'][name] for name in expected_motion)
+        print(f'PASS: all {len(expected)} camera and {moved} motion settings changed '
+              'and persisted through one reboot', flush=True)
 
-        assert_settings(click_settings(page, 'Reset to Default', 'reset'), defaults, 'Reset acknowledgement')
-        assert_settings(click_settings(page, 'Save', 'saved'), defaults, 'Saved defaults')
+        # 2. Reset to Default applies live only: a reboot brings the saved settings back.
+        reset_all(page, save=False, camera_defaults=defaults, motion_defaults=motion_defaults)
+        page = reboot(page)
+        assert_settings(camera_values(page), expected, 'Camera settings after Reset and reboot without Save')
+        assert_settings(motion_values(motion_get(page)), expected_motion, 'Motion settings after Reset and reboot without Save')
+        print('PASS: Reset to Default applied the defaults live without saving them', flush=True)
+
+        # 3. Reset to Default and Save keeps the defaults through a reboot.
+        reset_all(page, save=True, camera_defaults=defaults, motion_defaults=motion_defaults)
+        page = reboot(page)
+        assert_settings(camera_values(page), defaults, 'Camera defaults after reboot')
+        assert_settings(motion_values(motion_get(page)), motion_defaults, 'Motion defaults after reboot')
         close(page)
-        print('PASS: Reset to Default restored the initial values and Save confirmed them', flush=True)
+        print('PASS: Reset to Default and Save kept the defaults through a reboot', flush=True)
     browser.close()

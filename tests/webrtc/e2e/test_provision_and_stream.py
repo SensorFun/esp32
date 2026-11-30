@@ -324,13 +324,13 @@ def test_provision_and_stream(board, board_credentials, tmp_path):
         run([sys.executable, 'tests/webrtc/manual/check_https_reconnect.py', '--port', port, '--url', local_url,
              '--browser', board['browser'], '--cycles', '3', '--password-stdin'],
             stage='Local HTTPS, camera password and reconnect checks', input=camera_password + '\n', text=True)
-        print('Testing one settings save, reboot and reset to defaults…', flush=True)
+        print('Testing settings saves, Reset to Default and reboots in every settings panel…', flush=True)
         settings_check_started = True
         run([sys.executable, 'tests/webrtc/manual/check_camera_settings.py', '--url', local_url,
              '--port', port, '--browser', board['browser'], '--password-stdin'],
             stage='Settings persistence and defaults', input=camera_password + '\n', text=True)
         print('PASS: fresh flash, USB-only provisioning, password-protected local and remote streaming, '
-              'settings saved across one reboot and reset to defaults', flush=True)
+              'settings saved across reboots, Reset to Default live only, defaults saved', flush=True)
     except Exception:
         print('USB diagnostics:', flush=True)
         for line in diagnostics:
@@ -345,13 +345,13 @@ def test_provision_and_stream(board, board_credentials, tmp_path):
                 reader.join(timeout=2)
             if console:
                 console.close()
-            print('Restoring default camera settings after the failure…', flush=True)
+            print('Restoring default camera and motion settings after the failure…', flush=True)
             try:
                 subprocess.run([sys.executable, 'tests/webrtc/manual/check_camera_settings.py', '--url', local_url,
                                 '--browser', board['browser'], '--reset-defaults', '--password-stdin'],
                                cwd=ROOT, input=camera_password + '\n', text=True, timeout=120, check=True)
             except (subprocess.SubprocessError, OSError) as error:
-                print(f'WARNING: could not restore default camera settings: {error}', flush=True)
+                print(f'WARNING: could not restore default camera and motion settings: {error}', flush=True)
         raise
     finally:
         stop.set()

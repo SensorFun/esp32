@@ -35,8 +35,8 @@ it checks that five fresh readings from the viewer's FPS badge average above 5
 at the camera's default resolution (640 × 480 for OV sensors, 320 × 240 for the
 GC0308). It also runs local camera password checks (plain
 HTTP closed; no frames or settings without authentication; wrong password
-rejected), three HTTPS reboot/reconnect cycles, and one camera-settings save
-and reboot check followed by Reset to Default and Save. Each board leaves with default settings:
+rejected), three HTTPS reboot/reconnect cycles, and a settings persistence check with
+three reboots. Each board leaves with default settings:
 a passing run ends with Reset to Default and Save, a run that fails during the
 settings check attempts to restore them before it reports, and every run starts with `wifi-reset`, which
 also erases saved camera and motion settings. A failure on one board does not cancel
@@ -46,9 +46,12 @@ Each run prints the path to its full log and JUnit report under ignored
 the detailed browser and USB diagnostics. Report directories are private.
 The suite also writes a private `*.failure.log` as soon as a stage fails.
 The remote streaming check leaves camera settings alone. The
-persistence check changes every available camera setting to a different supported
-value, saves through the GUI, verifies the changes after one reboot, then resets
-and saves the factory defaults.
+persistence check covers the Camera settings, Motion detection and SD card recording
+panels, using each panel's own buttons. It changes every available setting to a
+different supported value, saves, and verifies the changes after a reboot. It then
+selects Reset to Default, checks that the defaults apply live, and reboots without
+Save to verify the saved settings come back. Finally it selects Reset to Default
+and Save, and verifies the defaults after a reboot.
 The board suite uses public signaling, and its video can take a direct LAN path.
 Local browser tests allow the board's self-signed certificate in Chromium's
 browser and context settings, preventing certificate-warning retries during

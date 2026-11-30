@@ -232,7 +232,9 @@ cJSON *describe(const char *error = nullptr, bool saved = false) {
         if (field.kind == Kind::select) {
             cJSON *options = cJSON_AddArrayToObject(item, "options");
             for (size_t i = 0; i < field.option_count; ++i) {
-                if (sized && !strcmp(field.name, "grid") &&
+                // The smallest grid stays offered even when it is capped too
+                // (96 x 96), so the list is never empty.
+                if (sized && i > 0 && !strcmp(field.name, "grid") &&
                     motion::grid_size(analysis_width, analysis_height, int(field.options[i].number)).capped) continue;
                 cJSON *option = cJSON_CreateObject();
                 if (field.options[i].id) cJSON_AddStringToObject(option, "value", field.options[i].id);
