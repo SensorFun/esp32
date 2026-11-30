@@ -727,6 +727,7 @@ with sync_playwright() as p:
         expect(recordings.get_by_role('button', name='Play', exact=True)).to_have_count(0)
         rows.nth(2).click()
         expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
+        expect(recordings.locator('li.selected > button.clip + .clip-bar')).to_be_visible()
         for name in ('Play', 'Download', 'Delete', 'Close'):
             control = recordings.get_by_role('button', name=name, exact=True)
             expect(control).to_have_count(1)
@@ -735,8 +736,8 @@ with sync_playwright() as p:
         recordings.get_by_role('button', name='Close', exact=True).click()
         expect(recordings.locator('.clip-bar')).to_have_count(0)
         expect(rows.nth(2)).to_be_focused()
-        # Clicking a clip on the timeline plays it on the camera preview, starting
-        # while the rest still loads, with the live motion cells hidden.
+        # Clicking the timeline plays under the selected row while the rest
+        # loads. The live camera preview stays separate.
         # The two morning clips are 3 s apart: zoom in until they separate.
         zoom_in, zoom_out = recordings.get_by_role('button', name='Zoom in', exact=True), recordings.get_by_role('button', name='Zoom out', exact=True)
         expect(zoom_out).to_be_disabled()
@@ -746,10 +747,10 @@ with sync_playwright() as p:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         live = page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src")
         segments.nth(0).click()
-        page.wait_for_function("(live)=>{const i=document.querySelector('[data-testid=remote-image], #preview');return i.src&&i.src!==live&&i.complete&&i.naturalWidth===320}", arg=live)
+        page.wait_for_function("()=>{const i=document.querySelector('sensorfan-recordings').shadowRoot.querySelector('li.selected .clip-frame');return i?.complete&&i.naturalWidth===320}")
+        assert page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src") == live
         expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
         expect(segments.nth(0)).to_have_class(re.compile(r'\bselected\b'))
-        expect(overlay).to_be_hidden()
         expect(recordings.locator('.clip-bar .transfer-text')).to_contain_text('Loading clip')
         expect(recordings.locator('.playhead')).to_be_visible()
         expect(recordings.get_by_role('button', name='Pause', exact=True)).to_be_visible()
@@ -776,15 +777,15 @@ with sync_playwright() as p:
         recordings.get_by_role('button', name='Close', exact=True).click()
         expect(recordings.locator('.clip-bar')).to_have_count(0)
         expect(overlay).not_to_have_attribute('hidden', re.compile('.*'))
-        page.wait_for_function("()=>!document.querySelector('[data-testid=remote-image], #preview').hasAttribute('src')")
+        assert page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src") == live
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is False
         # Leaving the SD card tab closes a playing clip and ends play mode, so the live stream resumes.
         page.evaluate("document.querySelector('sensorfan-recordings').playAt('20261115/101503.AVI')")
         expect(recordings.locator('.clip-bar')).to_have_count(1)
-        page.wait_for_function("()=>document.querySelector('[data-testid=remote-image], #preview').hasAttribute('src')")
+        expect(recordings.locator('li.selected .clip-frame')).to_be_visible()
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is True
         page.get_by_role('tab', name='Motion detection', exact=True).click()
-        page.wait_for_function("()=>!document.querySelector('[data-testid=remote-image], #preview').hasAttribute('src')")
+        expect(recordings.locator('.clip-frame')).to_have_count(0)
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is False
         assert page.evaluate("document.querySelector('sensorfan-recordings').player") is None
         page.get_by_role('tab', name='SD card recording', exact=True).click()

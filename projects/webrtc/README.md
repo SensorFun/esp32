@@ -326,8 +326,8 @@ If the reservation fails, the camera logs the failure and can still record.
 - **Recordings** has a tab per local date, newest first. Each date shows a timeline
   of its clips over the hours they span; − and + zoom it down to about a minute
   across, and it scrolls sideways when zoomed. Clicking the timeline plays the clip
-  at that moment (or the nearest clip) from that point, on the camera preview in
-  place of the live picture, and playback continues with the date's next clip. Below
+  at that moment (or the nearest clip) from that point under its row in the
+  recordings list. Playback continues with the date's next clip. Below
   the timeline the date's clips are listed with a thumbnail, start time, length,
   resolution and size. Thumbnails are grayscale JPEGs up to 160 × 120 and 4 KiB.
   The viewer loads them as the rows come into view. New clips save the first
