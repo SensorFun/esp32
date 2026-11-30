@@ -197,13 +197,13 @@ class CameraProfileTests(unittest.TestCase):
         ov2640, ov3660 = self.section(content, 'ov2640'), self.section(content, 'ov3660')
         for section in (ov2640, ov3660):
             self.assertIn('{"lens_correction", Kind::toggle, 1, 0, 1,', section)
-        self.assertIn('{"jpeg_quality", Kind::range, 32, 2, 63,', ov2640)
+        self.assertIn('{"jpeg_quality", Kind::range, 12, 2, 63,', ov2640)
         self.assertIn('{"jpeg_quality", Kind::range, 20, 2, 63,', ov3660)
         # A sensor file overrides a shared control for that sensor only.
         result, content = self.generate('ov3660', lambda profile: profile['controls'].__setitem__('jpeg_quality', {'default': 20, 'range': [4, 63]}))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('{"jpeg_quality", Kind::range, 20, 4, 63,', self.section(content, 'ov3660'))
-        self.assertIn('{"jpeg_quality", Kind::range, 32, 2, 63,', self.section(content, 'ov2640'))
+        self.assertIn('{"jpeg_quality", Kind::range, 12, 2, 63,', self.section(content, 'ov2640'))
 
 
 class SharedSettingsPanelTests(unittest.TestCase):

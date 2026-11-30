@@ -93,7 +93,7 @@ file in `config/frame_grabber/sensors/` (`ov2640.yaml`, `ov3660.yaml`,
 mirroring, white balance, exposure switches, pixel corrections). A sensor file
 holds only its differing controls (ranges, gain ceiling, OV3660 sharpness and
 denoise) and overrides any shared entry it repeats. The OV2640 uses JPEG quality
-32 by default for smaller VGA frames. The OV3660 defaults to 20. `gc.yaml` only lists its
+12 by default. The OV3660 defaults to 20. `gc.yaml` only lists its
 sensor. Each device also selects
 `config/lens/general.yaml` (currently without overrides). The firmware embeds
 all three profiles and picks one by sensor PID at runtime, so the settings panel
