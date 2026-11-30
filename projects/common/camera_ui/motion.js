@@ -102,7 +102,7 @@ function cardText(sd) {
 
 // Unicode symbols keep the buttons small without an icon font. U+FE0E asks for
 // the text form where a symbol also has an emoji form.
-const ICONS = { play: '\u25B6\uFE0E', pause: '\u275A\u275A', download: '\u21E9', delete: '\u{1F5D1}\uFE0E', close: '\u2715', save: '\u2713', reset: '\u21BA' };
+const ICONS = { play: '\u25B6\uFE0E', pause: '\u275A\u275A', download: '\u21E9', delete: '\u{1F5D1}\uFE0E', close: '\u2715', save: '\u{1F4BE}', reset: '\u21BA' };
 
 const STYLE = `
   :host{display:block;color:#e4eadd;font:14px system-ui,sans-serif}:host([hidden]){display:none}*{box-sizing:border-box}[hidden]{display:none!important}
