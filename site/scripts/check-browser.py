@@ -532,14 +532,19 @@ with sync_playwright() as p:
         # Like camera settings: few values are a list, many a 10-step slider
         # beside the exact number.
         flow = panel.get_by_role('spinbutton', name='Minimum speed', exact=True)
-        expect(flow).to_have_value('32')
-        expect(flow).to_have_attribute('step', '3.2')
+        equivalent = panel.locator('#speed-equivalent')
+        expect(flow).to_have_value('5')
+        expect(flow).to_have_attribute('step', '0.5')
+        expect(flow.locator('..').locator('.unit')).to_have_text('%/s')
+        expect(equivalent).to_have_text('(32 px/s)')
         speed_slider = panel.get_by_role('slider', name='Minimum speed', exact=True)
         expect(speed_slider).to_have_value('1')
+        expect(speed_slider).to_have_attribute('aria-valuetext', '5 %/s')
         speed_slider.fill('4')
-        expect(flow).to_have_value('128')
+        expect(flow).to_have_value('20')
+        expect(equivalent).to_have_text('(128 px/s)')
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='motion_set').at(-1).settings.speed") == 20
-        flow.fill('32')
+        flow.fill('5')
         expect(speed_slider).to_have_value('1')
         smoothing = panel.get_by_role('combobox', name='Smoothing', exact=True)
         expect(smoothing.locator('option')).to_have_text(['Off', 'Light', 'Strong'])
@@ -573,21 +578,26 @@ with sync_playwright() as p:
         assert panel.locator('label.toggle').first.bounding_box()['height'] >= 44
         for button in panel.get_by_role('button').all():
             assert button.bounding_box()['height'] >= 44
-        flow.fill('48')
+        flow.fill('7.5')
+        expect(equivalent).to_have_text('(48 px/s)')
         # Changes apply live, like camera settings; Save also keeps them.
         expect(panel.get_by_text('Live changes. Select Save to keep them after reboot.', exact=True)).to_be_visible()
         live = page.evaluate("motionHarness.state.commands.filter(c=>c.op==='motion_set').at(-1).settings")
         assert live['speed'] == 7.5 and live['enabled'] is True, live
+        commands_before_resize = page.evaluate('motionHarness.state.commands.length')
         page.evaluate('motionHarness.capture(1280, 720)')
-        expect(flow).to_have_value('96')
+        expect(flow).to_have_value('7.5')
+        expect(equivalent).to_have_text('(96 px/s)')
         expect(flow).to_be_focused()
+        assert page.evaluate('motionHarness.state.commands.length') == commands_before_resize
         panel.get_by_label('Grid', exact=True).select_option(label='16 columns')
         panel.get_by_role('button', name='Save', exact=True).click()
         expect(panel.get_by_text('Motion settings saved on camera.', exact=True)).to_be_visible()
         applied = page.evaluate("motionHarness.state.commands.filter(c=>c.op==='motion_apply').at(-1).settings")
         assert applied['speed'] == 7.5 and applied['grid'] == 16 and applied['method'] == 'optical_flow' and applied['enabled'] is True, applied
         page.evaluate('motionHarness.capture(640, 480)')
-        expect(flow).to_have_value('48')
+        expect(flow).to_have_value('7.5')
+        expect(equivalent).to_have_text('(48 px/s)')
         # Recording settings live in the SD card tab, not with detection.
         expect(panel.get_by_label('Pre-record', exact=True)).to_have_count(0)
         expect(panel.get_by_label('Record to SD card', exact=True)).to_have_count(0)
