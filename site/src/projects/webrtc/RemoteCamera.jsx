@@ -18,18 +18,17 @@ const formatMac = value => normalizeMac(value).match(/../g).join(':').toUpperCas
 function validCamera(value) {
   try { return formatMac(value); } catch { return ''; }
 }
-function readSavedCameras() {
-  let saved = [];
+function readSavedCameras(fallback = []) {
   try {
     const values = JSON.parse(localStorage.getItem(savedCamerasKey));
-    if (Array.isArray(values)) saved = [...new Set(values.map(validCamera).filter(Boolean))];
+    if (Array.isArray(values)) return [...new Set(values.map(validCamera).filter(Boolean))];
   } catch { /* Storage may be disabled or contain invalid data. */ }
-  if (saved.length) return saved;
   try {
     const value = document.cookie.split('; ').find(cookie => cookie.startsWith(cameraCookie + '='));
     const legacy = value && validCamera(decodeURIComponent(value.slice(cameraCookie.length + 1)));
-    return legacy ? [legacy] : [];
-  } catch { return []; }
+    if (legacy) return [legacy];
+  } catch { /* Keep the in-memory list if cookies are blocked. */ }
+  return fallback;
 }
 // The camera from a link such as /projects/webrtc/A1B2C3D4E5F6 (shown after Wi-Fi setup).
 function linkedCamera() {
@@ -46,11 +45,26 @@ function storeSavedCameras(cameras) {
 export function RemoteCamera({ onSessionState }) {
   const [cameras, setCameras] = useState(readSavedCameras);
   const [camera, setCamera] = useState(() => linkedCamera() || cameras[0] || '');
+  const [savedOpen, setSavedOpen] = useState(false);
+  const usernameInput = useRef(null);
   useEffect(() => {
     if (document.cookie.split('; ').some(cookie => cookie.startsWith(cameraCookie + '='))) {
       storeSavedCameras(readSavedCameras());
     }
+    const syncCameras = event => {
+      if (event.key === savedCamerasKey || event.key === null) setCameras(readSavedCameras());
+    };
+    window.addEventListener('storage', syncCameras);
+    return () => window.removeEventListener('storage', syncCameras);
   }, []);
+  useEffect(() => {
+    if (!savedOpen) return;
+    const closeOutside = event => {
+      if (!usernameInput.current?.parentElement.contains(event.target)) setSavedOpen(false);
+    };
+    document.addEventListener('pointerdown', closeOutside);
+    return () => document.removeEventListener('pointerdown', closeOutside);
+  }, [savedOpen]);
   const [status, setStatus] = useState('');
   const [state, setState] = useState('idle');
   const [settings, setSettings] = useState(null);
@@ -108,22 +122,35 @@ export function RemoteCamera({ onSessionState }) {
   }
   useEffect(() => () => { generation.current++; onSessionState('idle'); const session = connection.current; if (session) { clearInterval(session.heartbeat); clearTimeout(session.timeout); session.socket?.close({ notifyPeer: Boolean(session.peer) }); session.peer?.close(); if (session.url) URL.revokeObjectURL(session.url); } }, []);
   function command(message) { const channel = connection.current?.channel; if (connection.current?.authenticated && channel?.readyState === 'open') channel.send(JSON.stringify(message)); }
-  function rememberCamera(mac) {
-    const next = [...new Set([mac, ...readSavedCameras(), ...cameras])];
+  function saveCameras(next) {
     setCameras(next);
     storeSavedCameras(next);
   }
-  function selectCamera(event) {
-    const { value, form } = event.currentTarget;
-    if (!value || value === validCamera(camera)) return;
+  function rememberCamera(mac) {
+    saveCameras([mac, ...readSavedCameras(cameras).filter(item => item !== mac)]);
+  }
+  function changeCamera(mac, form) {
     form.elements.namedItem('password').value = '';
     savedAccess.current = null;
-    setCamera(value);
+    setCamera(mac);
     setStatus('');
+  }
+  function selectCamera(mac, form) {
+    if (mac !== validCamera(usernameInput.current.value)) changeCamera(mac, form);
+    setSavedOpen(false);
+    usernameInput.current.focus();
+  }
+  function removeCamera(mac, form) {
+    const remaining = readSavedCameras(cameras).filter(item => item !== mac);
+    if (mac === validCamera(usernameInput.current.value)) changeCamera('', form);
+    saveCameras(remaining);
+    if (!remaining.length) setSavedOpen(false);
+    usernameInput.current.focus();
   }
   function submit(event) {
     event.preventDefault();
     if (state !== 'idle') return;
+    setSavedOpen(false);
     const fields = event.currentTarget.elements;
     const mac = validCamera(fields.namedItem('username').value);
     if (!mac) { setStatus('Enter the camera Wi-Fi MAC address (six hexadecimal pairs).'); return; }
@@ -340,12 +367,31 @@ export function RemoteCamera({ onSessionState }) {
         {state === 'connected'
           ? <span key="connected" className="remote-connected"><i aria-hidden="true" />Connected · {camera}</span>
           : <Fragment key="credentials">
-            {cameras.length > 0 && <select aria-label="Saved cameras" value={cameras.includes(selected) ? selected : ''} disabled={state !== 'idle'} onChange={selectCamera}>
-              <option value="" disabled>Saved cameras</option>
-              {cameras.map(mac => <option key={mac} value={mac}>{mac}</option>)}
-            </select>}
-            <label className="sr-only" htmlFor="camera-mac">Camera MAC address</label>
-            <input id="camera-mac" name="username" value={camera} placeholder="Camera MAC address" autoComplete="username" autoCapitalize="none" spellCheck="false" required disabled={state !== 'idle'} onChange={e => { savedAccess.current = null; setCamera(e.target.value); }} />
+            <div className="camera-username" data-saved={cameras.length > 0}
+              onBlur={event => {
+                if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setSavedOpen(false);
+              }}
+              onKeyDown={event => {
+                if (event.key === 'Escape' && savedOpen) {
+                  event.preventDefault();
+                  setSavedOpen(false);
+                  usernameInput.current.focus();
+                }
+              }}>
+              <label className="sr-only" htmlFor="camera-mac">Camera MAC address</label>
+              <input ref={usernameInput} id="camera-mac" name="username" value={camera} placeholder="Camera MAC address" autoComplete="username" autoCapitalize="none" spellCheck="false" required disabled={state !== 'idle'} onChange={event => { savedAccess.current = null; setCamera(event.target.value); }} />
+              {cameras.length > 0 && <>
+                <button type="button" className="camera-list-toggle" aria-label="Saved cameras" aria-expanded={savedOpen} aria-controls="saved-camera-list" disabled={state !== 'idle'} onClick={() => setSavedOpen(open => !open)}>
+                  <span aria-hidden="true">⌄</span>
+                </button>
+                <ul id="saved-camera-list" className="saved-camera-list" aria-label="Saved camera addresses" hidden={!savedOpen}>
+                  {cameras.map(mac => <li key={mac}>
+                    <button type="button" aria-current={mac === selected ? 'true' : undefined} onClick={event => selectCamera(mac, event.currentTarget.form)}>{mac}</button>
+                    <button type="button" className="remove-camera" aria-label={`Remove ${mac}`} onClick={event => removeCamera(mac, event.currentTarget.form)}><span aria-hidden="true">×</span></button>
+                  </li>)}
+                </ul>
+              </>}
+            </div>
             <label className="sr-only" htmlFor="camera-access-password">Camera password</label>
             <input id="camera-access-password" name="password" type="password" placeholder="Camera password" autoComplete="current-password" disabled={state !== 'idle'} />
           </Fragment>}
