@@ -753,6 +753,8 @@ with sync_playwright() as p:
         rows.nth(2).click()
         expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
         expect(recordings.locator('li.selected > button.clip + .clip-bar')).to_be_visible()
+        recorded_preview = page.locator('.recorded-preview, #recorded-preview')
+        expect(recorded_preview).to_be_hidden()
         for name in ('Play', 'Download', 'Delete', 'Close'):
             control = recordings.get_by_role('button', name=name, exact=True)
             expect(control).to_have_count(1)
@@ -761,8 +763,8 @@ with sync_playwright() as p:
         recordings.get_by_role('button', name='Close', exact=True).click()
         expect(recordings.locator('.clip-bar')).to_have_count(0)
         expect(rows.nth(2)).to_be_focused()
-        # Clicking the timeline plays under the selected row while the rest
-        # loads. The live camera preview stays separate.
+        # Playback uses the camera preview as the file loads. Its controls
+        # stay under the selected row.
         # The two morning clips are 3 s apart: zoom in until they separate.
         zoom_in, zoom_out = recordings.get_by_role('button', name='Zoom in', exact=True), recordings.get_by_role('button', name='Zoom out', exact=True)
         expect(zoom_out).to_be_disabled()
@@ -772,7 +774,9 @@ with sync_playwright() as p:
         assert page.evaluate('document.documentElement.scrollWidth <= innerWidth')
         live = page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src")
         segments.nth(0).click()
-        page.wait_for_function("()=>{const i=document.querySelector('sensorfan-recordings').shadowRoot.querySelector('li.selected .clip-frame');return i?.complete&&i.naturalWidth===320}")
+        expect(recorded_preview).to_be_visible()
+        page.wait_for_function("()=>{const i=document.querySelector('.recorded-preview, #recorded-preview');return i?.complete&&i.naturalWidth===320}")
+        expect(recordings.locator('li.selected > button.clip + .clip-bar')).to_be_visible()
         assert page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src") == live
         expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
         expect(segments.nth(0)).to_have_class(re.compile(r'\bselected\b'))
@@ -781,7 +785,7 @@ with sync_playwright() as p:
         expect(recordings.get_by_role('button', name='Pause', exact=True)).to_be_visible()
         # Like a timeline, playback continues with the day's next clip.
         expect(rows.nth(1)).to_have_attribute('aria-pressed', 'true', timeout=20000)
-        expect(recordings.locator('.clip-bar strong')).to_contain_text('10:15:03')
+        expect(recordings.locator('li.selected > button.clip strong')).to_contain_text('10:15:03')
         page.wait_for_function("motionHarness.state.commands.filter(c=>c.op==='recording_download').length===2")
         expect(recordings.get_by_role('button', name='Play', exact=True)).to_be_visible(timeout=20000)  # The day's last clip has ended.
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_download').length") == 2
@@ -801,16 +805,17 @@ with sync_playwright() as p:
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_download').length") == 3  # Download reused the played clip.
         recordings.get_by_role('button', name='Close', exact=True).click()
         expect(recordings.locator('.clip-bar')).to_have_count(0)
+        expect(recorded_preview).to_be_hidden()
         expect(overlay).not_to_have_attribute('hidden', re.compile('.*'))
         assert page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src") == live
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is False
         # Leaving the SD card tab closes a playing clip and ends play mode, so the live stream resumes.
         page.evaluate("document.querySelector('sensorfan-recordings').playAt('20261115/101503.AVI')")
         expect(recordings.locator('.clip-bar')).to_have_count(1)
-        expect(recordings.locator('li.selected .clip-frame')).to_be_visible()
+        expect(recorded_preview).to_be_visible()
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is True
         page.get_by_role('tab', name='Motion detection', exact=True).click()
-        expect(recordings.locator('.clip-frame')).to_have_count(0)
+        expect(recorded_preview).to_be_hidden()
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='play_mode').at(-1).active") is False
         assert page.evaluate("document.querySelector('sensorfan-recordings').player") is None
         page.get_by_role('tab', name='SD card recording', exact=True).click()

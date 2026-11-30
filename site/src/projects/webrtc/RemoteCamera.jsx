@@ -71,6 +71,7 @@ export function RemoteCamera({ onSessionState }) {
   const [transport, setTransport] = useState('—');
   const [fps, setFps] = useState(0);
   const image = useRef(null);
+  const recordingImage = useRef(null);
   const connection = useRef(null);
   // Keep a non-extractable key for reconnects.
   const savedAccess = useRef(null);
@@ -87,8 +88,19 @@ export function RemoteCamera({ onSessionState }) {
     // Camera, motion, and recording panels all request commands with this event.
     const element = root.current;
     const send = event => command(event.detail);
+    const showRecording = ({ detail: { url } }) => {
+      const preview = recordingImage.current;
+      if (!preview) return;
+      if (url) preview.src = url;
+      else preview.removeAttribute('src');
+      preview.hidden = !url;
+    };
     element.addEventListener('camera-command', send);
-    return () => element.removeEventListener('camera-command', send);
+    element.addEventListener('recording-frame', showRecording);
+    return () => {
+      element.removeEventListener('camera-command', send);
+      element.removeEventListener('recording-frame', showRecording);
+    };
   }, []);
   useEffect(() => { onSessionState(state); }, [state, onSessionState]);
   const generation = useRef(0);
@@ -406,7 +418,7 @@ export function RemoteCamera({ onSessionState }) {
       <p role="status" className="remote-status" data-testid="remote-status">{status}</p>
     </div>
     <div className="camera-workspace">
-    <div className="monitor"><div className="monitor-top"><span>CAMERA PREVIEW</span><span data-testid="remote-fps" title="Frames the camera grabs per second for live video, motion detection or recording · 1-second average">{fps.toFixed(1)} FPS</span><span>{transport}</span></div><div className="remote-preview"><div className={blank ? 'preview-frame blank' : 'preview-frame'}><img ref={image} alt="Remote camera stream" data-testid="remote-image" hidden={blank} />{blank && <canvas className="blank-frame" width={blankSize.width} height={blankSize.height} data-testid="remote-blank" aria-label="Camera image streaming is off; motion is still shown" />}<sensorfan-motion-overlay ref={overlay} /></div>{state !== 'connected' && <span>Awaiting encrypted camera stream</span>}{blank && <span role="status">Camera image streaming is off.</span>}</div></div>
+    <div className="monitor"><div className="monitor-top"><span>CAMERA PREVIEW</span><span data-testid="remote-fps" title="Frames the camera grabs per second for live video, motion detection or recording · 1-second average">{fps.toFixed(1)} FPS</span><span>{transport}</span></div><div className="remote-preview"><div className={blank ? 'preview-frame blank' : 'preview-frame'}><img ref={image} alt="Remote camera stream" data-testid="remote-image" hidden={blank} />{blank && <canvas className="blank-frame" width={blankSize.width} height={blankSize.height} data-testid="remote-blank" aria-label="Camera image streaming is off; motion is still shown" />}<sensorfan-motion-overlay ref={overlay} /></div>{state !== 'connected' && <span>Awaiting encrypted camera stream</span>}{blank && <span role="status">Camera image streaming is off.</span>}<img ref={recordingImage} className="recorded-preview" alt="Recorded clip" hidden /></div></div>
     <div className="camera-settings"><sensorfan-camera-tabs>
       <div data-label="Camera settings">{settings ? <sensorfan-camera-settings className="remote-settings" ref={settingsPanel} /> : <p className="muted">Connect a camera to adjust its settings.</p>}</div>
       <div data-label="Motion detection" hidden><sensorfan-motion-settings ref={motionPanel} group="detection" hidden data-testid="motion-settings" /></div>

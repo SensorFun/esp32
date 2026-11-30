@@ -2,7 +2,8 @@
 // board's local viewer and the React website; both forward data-channel
 // messages to each element's handle() and binary chunks to recordings.binary().
 // Elements request commands with a bubbling 'camera-command' event.
-// Recordings play beside the selected clip in the SD card list.
+// Recording controls stay under the selected clip. A bubbling
+// 'recording-frame' event gives the viewer its preview URL, or null on close.
 
 export const FILE_MAGIC = 0x454c4946;  // "FILE": recording download chunks.
 
@@ -810,11 +811,7 @@ function defineElements() {
       if (releasePause) this.setPlayMode(false);
     }
     showClipFrame(url) {
-      const image = this.shadowRoot.querySelector('.clip-frame');
-      if (!image) return;
-      if (url) image.src = url;
-      else image.removeAttribute('src');
-      image.hidden = !url;
+      this.dispatchEvent(new CustomEvent('recording-frame', { detail: { url }, bubbles: true, composed: true }));
     }
     select(name) {
       if (name === this.selected) return;
@@ -1048,20 +1045,13 @@ function defineElements() {
       if (!scroller || !view || time === null) return;
       scroller.scrollLeft = (time - view.from) / (view.to - view.from) * scroller.scrollWidth - scroller.clientWidth / 2;
     }
-    // The selected row holds playback and its controls.
+    // The controls belong to the selected row.
     clipBar(name) {
       const bar = document.createElement('div'); bar.className = 'clip-bar';
       const start = clipStart(name);
       const title = start ? `${dayLabel(dayKey(start))} · ${start.toLocaleTimeString()}` : this.clipTitle(name);
-      bar.innerHTML = `<div class="clip-title"><strong></strong><span class="muted"></span></div><img class="clip-frame" alt="Recorded clip" hidden><input type="range" min="0" value="0" aria-label="Clip position" hidden><span class="time"></span><div class="actions"><button type="button" class="play icon" data-focus="bar:play" aria-label="Play" title="Play">${ICONS.play}</button><button type="button" class="secondary save-clip icon" data-focus="bar:save" aria-label="Download" title="Download">${ICONS.download}</button><button type="button" class="danger delete icon" data-focus="bar:delete" aria-label="Delete" title="Delete">${ICONS.delete}</button><button type="button" class="secondary close icon" data-focus="bar:close" aria-label="Close" title="Close">${ICONS.close}</button></div>`;
-      bar.querySelector('strong').textContent = title;
-      bar.querySelector('.clip-title .muted').textContent = this.clipDetails(name);
+      bar.innerHTML = `<input type="range" min="0" value="0" aria-label="Clip position" hidden><span class="time"></span><div class="actions"><button type="button" class="play icon" data-focus="bar:play" aria-label="Play" title="Play">${ICONS.play}</button><button type="button" class="secondary save-clip icon" data-focus="bar:save" aria-label="Download" title="Download">${ICONS.download}</button><button type="button" class="danger delete icon" data-focus="bar:delete" aria-label="Delete" title="Delete">${ICONS.delete}</button><button type="button" class="secondary close icon" data-focus="bar:close" aria-label="Close" title="Close">${ICONS.close}</button></div>`;
       const player = this.player?.name === name ? this.player : null;
-      if (player?.url) {
-        const image = bar.querySelector('.clip-frame');
-        image.src = player.url;
-        image.hidden = false;
-      }
       const transfer = this.transfer, otherTransfer = Boolean(transfer && transfer.name !== name), recording = this.stillRecording(name);
       const play = bar.querySelector('.play'), save = bar.querySelector('.save-clip'), remove = bar.querySelector('.delete'), close = bar.querySelector('.close');
       for (const control of [play, save, remove, close]) control.setAttribute('aria-description', title);
@@ -1143,8 +1133,6 @@ function defineElements() {
         .badge{display:inline-block;margin-left:8px;font-size:12px;border-radius:999px;padding:2px 8px;border:1px solid #8c2f2f;color:#ffb1a6}
         .transfer{display:grid;gap:8px;margin:0 0 16px}
         .clip-bar{display:grid;gap:10px;padding:12px 14px;border-top:1px solid #2a352c;background:#0a110d;container-type:inline-size}.clip-bar .transfer{margin:0}
-        .clip-title{display:grid;gap:2px}.clip-title strong{font-weight:600}
-        .clip-frame{display:block;width:100%;height:auto;max-height:min(55vh,500px);object-fit:contain;background:#080d0a}
         .clip-bar input[type=range]{appearance:none;width:100%;height:44px;padding:0;border:none;background:transparent}
         .clip-bar input[type=range]::-webkit-slider-runnable-track{height:8px;border-radius:4px;background:linear-gradient(to right,#378b75 var(--loaded,0%),#34463b var(--loaded,0%))}
         .clip-bar input[type=range]::-webkit-slider-thumb{appearance:none;width:18px;height:18px;margin-top:-5px;border-radius:50%;background:#00d4cb}
