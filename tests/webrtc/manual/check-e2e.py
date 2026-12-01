@@ -14,10 +14,12 @@ import time
 from playwright.sync_api import Error, sync_playwright, expect
 from browser_launch import open_browser
 from camera_panel import check_settings_panel  # noqa: E402
-# The viewer must report more than five FPS at the camera's default
+# The viewer must report more than four FPS at the camera's default
 # resolution: 640x480 for the OV sensors' hardware JPEG, 320x240 for the GC0308,
-# whose software JPEGs at 640x480 (43-59 KB) cap the S3 near 4 FPS.
-DEFAULT_FPS_THRESHOLD = 5.0
+# whose software JPEGs at 640x480 (43-59 KB) cap the S3 near 4 FPS. The
+# ESP32-CAM sends about 180 KiB/s, so its FPS follows the JPEG size, which
+# varies with the scene and light (about 4.5 FPS at 42 KiB frames).
+DEFAULT_FPS_THRESHOLD = 4.0
 DEFAULT_SIZES = {'ov2640': (640, 480), 'ov3660': (640, 480), 'gc0308': (320, 240)}
 # The first seconds of a stream read low (auto exposure settling, motion
 # analysis starting). Sample the GUI once per second after settling, and
