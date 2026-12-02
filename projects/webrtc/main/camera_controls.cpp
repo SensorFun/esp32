@@ -22,6 +22,21 @@ static CameraTiming timing;
 static constexpr const char *timing_names[] = {"high_light", "mid_light", "low_light"};
 #include "camera_profiles.h"
 static sensor_t *sensor;
+// esp32-camera 2.1.6 writes GC0308 exposure as bits 11:4 into 0x03 and 3:0
+// into the top nibble of 0x04. The sensor (and the driver's own exposure-level
+// tables, 0xE4-0xEB) holds bits 11:8 in 0x03[3:0] and bits 7:0 in 0x04, so
+// manual exposure jumped unpredictably. Write the documented layout instead.
+static int gc0308_set_aec_value(sensor_t *s, int value) {
+    value = value < 0 ? 0 : value > 0xfff ? 0xfff : value;
+    if (s->set_reg(s, 0xfe, 0xff, 0x00) || s->set_reg(s, 0x03, 0x0f, value >> 8) ||
+        s->set_reg(s, 0x04, 0xff, value & 0xff)) return -1;
+    s->status.aec_value = value;
+    return 0;
+}
+// The driver rebuilds its function table on every init or reconfigure.
+static void install_sensor_fixes() {
+    if (sensor->id.PID == GC0308_PID) sensor->set_aec_value = gc0308_set_aec_value;
+}
 static camera_config_t active_config{};
 static framesize_t configured_resolution = FRAMESIZE_QVGA;
 static const char *sensor_name;
@@ -136,6 +151,7 @@ esp_err_t camera_start(bool restore_saved) {
     active_config = cfg;
     configured_resolution = FRAMESIZE_QVGA;
     sensor = esp_camera_sensor_get();
+    install_sensor_fixes();
     capture_idle = false;
     if (sensor->id.PID == OV2640_PID) {
         sensor_name = "ov2640";
@@ -206,6 +222,7 @@ static bool set_resolution(framesize_t size) {
             if (reconfigured != ESP_OK) return false;
             active_config = next;
             sensor = esp_camera_sensor_get();
+            install_sensor_fixes();
         } else if (sensor->id.PID == OV2640_PID && requested == FRAMESIZE_320X320) {
             // Driver 2.1.6 incorrectly selects a <=296-line CIF source for
             // 320x320. Use its raw-window API with the SVGA mode (1), cropping
