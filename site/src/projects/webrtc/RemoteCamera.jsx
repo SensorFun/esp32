@@ -236,6 +236,11 @@ export function RemoteCamera({ onSessionState }) {
               session.url = null;
             }
             session.imagesDisabled = disabled;
+            // The camera reports seconds since boot; show it once as a start time.
+            if (!session.upSince && Number.isFinite(message.uptime_s)) {
+              session.upSince = new Date(Date.now() - message.uptime_s * 1000);
+              setStatus(`Up since ${session.upSince.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })} · Encrypted WebRTC`);
+            }
             // Straight to the panel: React could batch a save reply with the
             // heartbeat's refresh and drop the reply's "saved" notice.
             if (settingsPanel.current) settingsPanel.current.settings = message;
@@ -272,7 +277,7 @@ export function RemoteCamera({ onSessionState }) {
     }
     function startAuthenticated() {
       if (!alive()) return;
-            clearTimeout(session.timeout); setState('connected'); setStatus('Connected · password verified · encrypted WebRTC');
+            clearTimeout(session.timeout); setState('connected'); setStatus('Encrypted WebRTC');
             command({ op: 'time', now: Date.now() });
             command({ op: 'get' });
             command({ op: 'motion_get' });

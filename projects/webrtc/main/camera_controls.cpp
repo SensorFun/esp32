@@ -362,6 +362,7 @@ cJSON *camera_settings() {
     cJSON_AddNumberToObject(reply, "resolution", configured_resolution);
     cJSON_AddNumberToObject(reply, "capture_resolution", sensor->status.framesize);
     cJSON_AddNumberToObject(reply, stream_setting, stream_images);
+    cJSON_AddNumberToObject(reply, "uptime_s", double(esp_timer_get_time() / 1000000));
     cJSON *sizes = cJSON_AddArrayToObject(reply, "resolutions");
     for (int i = FRAMESIZE_96X96; i <= max_resolution(); ++i) {
         if (!valid_resolution(i)) continue;
