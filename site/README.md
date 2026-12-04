@@ -129,7 +129,8 @@ opens one project directly, so a project page can link to its firmware.
 
 1. **Firmware**: pick a project under **Firmware source**, then its board
    card; boards without a package show *No firmware yet*, and a ready package
-   offers **Download firmware file** (a single full image). Or choose
+   offers **Download firmware file** (a single full image from the latest GitHub
+   release on the published site). Or choose
    **Upload your firmware** and select one `.bin`, read in the browser and
    sent only to the board. The page reads its ESP image header:
    - an app image (for example `build/webrtc/<board>/webrtc.bin`) keeps the
@@ -195,8 +196,18 @@ npm run build && node scripts/check-bundle.mjs dist --all-boards   # CI's bundle
 In CI, a job lists the pairs, a matrix job builds each one and uploads
 `firmware-<project>-<board>`, and the site job downloads them into
 `build/firmware`, runs `npm test`, builds the site with the packages under
-`firmware/`, and checks that every pair is bundled. Pull requests stop there;
-`main` deploys to GitHub Pages.
+`firmware/`, and checks that every pair is bundled. Each publish from `main`
+creates a GitHub release with a UTC timestamp and one `<project>-<board>.bin`
+asset per board and project. The workflow marks that release as **Latest** and
+then deploys to GitHub Pages. The flasher's download links use
+`/releases/latest/download/` and browser flashing uses the packages bundled
+with the site.
+
+To publish a named release such as `v1.0.0`, run **Build firmware and deploy
+ESP32 site** from GitHub Actions on the `main` branch and enter the tag in
+**Optional release tag**. The workflow creates the tag at the built commit or
+uses an existing tag at that commit. The named release appears in GitHub
+Releases and becomes **Latest** until the next publish.
 
 A package is private when its `sdkconfig` sets any of the project's
 `private_settings` (WebRTC lists its signaling secret). The dev server serves

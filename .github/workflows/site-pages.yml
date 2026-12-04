@@ -2,7 +2,7 @@ name: Build firmware and deploy ESP32 site
 
 # Builds every board in config/boards with the same script used locally
 # (tools/firmware_artifacts.py), bundles the packages into the site, and
-# deploys GitHub Pages from main. Pull requests build and test only.
+# publishes a firmware release and deploys GitHub Pages from main.
 on:
   push:
     branches: [main]
@@ -21,6 +21,15 @@ on:
   pull_request:
     paths: *paths
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional release tag, for example v1.0.0. Leave blank for a timestamped release.'
+        type: string
+        required: false
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && 'esp32-publish' || github.run_id }}
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -102,26 +111,72 @@ jobs:
         working-directory: site
       - uses: actions/configure-pages@v5
         id: pages
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
       # Path routes need the Pages base path ('' on the custom domain).
       - name: Build site
         run: npm run build -- --base "${{ steps.pages.outputs.base_path }}/"
         working-directory: site
       - name: Check bundled firmware
+        if: github.ref != 'refs/heads/main' || github.event_name == 'pull_request'
         run: node scripts/check-bundle.mjs dist --all-boards
         working-directory: site
+      - name: Prepare firmware release and download links
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        run: node scripts/prepare-firmware-release.mjs dist "${GITHUB_REPOSITORY}" release-assets
+        working-directory: site
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        with:
+          name: release-firmware-assets
+          path: site/release-assets/*.bin
+          if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-pages-artifact@v3
-        if: github.event_name != 'pull_request'
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           path: site/dist
 
-  deploy:
-    if: github.event_name != 'pull_request'
+  release:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     needs: site
     runs-on: ubuntu-latest
-    concurrency:
-      group: github-pages
-      cancel-in-progress: false
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-firmware-assets
+          path: release-assets
+      - name: Publish firmware on GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          timestamp=$(date -u +'%Y-%m-%d %H:%M:%S UTC')
+          if [[ -n "${RELEASE_TAG}" ]]; then
+            tag="${RELEASE_TAG}"
+            if [[ ! "${tag}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! git check-ref-format "refs/tags/${tag}"; then
+              echo '::error::Choose a valid release tag such as v1.0.0.'
+              exit 1
+            fi
+            title="Firmware ${tag}"
+          else
+            tag="firmware-$(date -u +'%Y-%m-%d-%H%M%S')-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            title="Firmware ${timestamp}"
+          fi
+          refs=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${tag}" "refs/tags/${tag}^{}")
+          if [[ -n "${refs}" && "$(awk 'END { print $1 }' <<< "${refs}")" != "${GITHUB_SHA}" ]]; then
+            echo '::error::The release tag already points to a different commit.'
+            exit 1
+          fi
+          gh release create "${tag}" release-assets/*.bin --repo "${GITHUB_REPOSITORY}" \
+            --target "${GITHUB_SHA}" --title "${title}" --latest \
+            --notes "Flash images for commit ${GITHUB_SHA}, published ${timestamp}."
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: release
+    runs-on: ubuntu-latest
     permissions:
       pages: write
       id-token: write

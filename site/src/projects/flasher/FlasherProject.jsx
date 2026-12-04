@@ -283,7 +283,7 @@ export function FlasherProject() {
       {firmware && <div className="flasher-firmware" data-testid="firmware-summary">
         <dl>{selectedBoard && <div><dt>Board</dt><dd>{selectedBoard.name}</dd></div>}{upload && <div><dt>File</dt><dd>{firmware.label}</dd></div>}<div><dt>Chip</dt><dd>{chipName(firmware.chip)}</dd></div>{upload && <div><dt>Type</dt><dd>{upload.kind === 'app' ? `App image${upload.project ? ` · ${upload.project}` : ''}${upload.version ? ` ${upload.version}` : ''}` : 'Full flash image'}</dd></div>}{info && <div><dt>Built</dt><dd>{builtDate(info.built)} · {info.local ? 'Local build' : info.commit}</dd></div>}<div><dt>Flash</dt><dd>{upload ? "Board's current settings" : `${firmware.flashSize} · ${firmware.flashMode.toUpperCase()} · ${firmware.flashFreq}`}</dd></div></dl>
         {upload?.kind === 'app' && <p className="flasher-note">The board must already have a bootloader and partition table with an app at 0x{upload.address.toString(16)}, for example from flashing one of the boards above once.</p>}
-        {info && !info.local && <a className="button rtc-secondary" href={sitePath(`/firmware/${project}/${boardId}/firmware.bin`)} download={`${project}-${boardId}.bin`}>Download firmware file</a>}
+        {info && !info.local && <a className="button rtc-secondary" href={info.download_url ?? sitePath(`/firmware/${project}/${boardId}/firmware.bin`)} download={info.download_url ? undefined : `${project}-${boardId}.bin`}>Download firmware file</a>}
         {upload?.kind === 'full' && <p className="flasher-note">A complete flash image replaces existing firmware and settings, including saved Wi-Fi credentials.</p>}
       </div>}
     </section>

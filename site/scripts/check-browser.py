@@ -148,9 +148,10 @@ with sync_playwright() as p:
     for board in ('esp32_ai-thinker_cam', 'esp32s3n16r8_espressif_cam'):
         write_build(hosted / 'webrtc' / board, board, catalog[board]['target'])
     missing = 'esp32s3n16r8_goouuu_cam'
+    github_download = 'https://github.com/SensorFun/esp32/releases/latest/download/webrtc-esp32s3n16r8_espressif_cam.bin'
     manifest = {'webrtc': {
         'esp32_ai-thinker_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False},
-        'esp32s3n16r8_espressif_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False},
+        'esp32s3n16r8_espressif_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False, 'download_url': github_download},
     }}
     firmware_catalog = {path.stem: yaml.safe_load(path.read_text()) for path in sorted((workspace / 'projects').glob('*/config/*.yaml')) if path.stem == path.parent.parent.name}
     def serve_firmware(route):
@@ -227,6 +228,10 @@ with sync_playwright() as p:
         expect(summary).to_contain_text(s3)
         expect(summary).to_contain_text('ESP32-S3')
         expect(summary).to_contain_text('abc123def456')
+        download = summary.get_by_role('link', name='Download firmware file')
+        expect(download).to_have_attribute('href', github_download)
+        box = download.bounding_box()
+        assert box['height'] >= 44 and 0 <= box['x'] <= width - box['width']
         expect(summary.locator('table')).to_have_count(0)
         assert cards.first.bounding_box()['height'] >= 44
         flasher_tab(page, 'Flash')
