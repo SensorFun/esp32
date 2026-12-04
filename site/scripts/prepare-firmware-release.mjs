@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import { constants, copyFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,22 +22,19 @@ const releases = `https://github.com/${repository}/releases`;
 const versionDownloads = `${releases}/download/${encodeURIComponent(tag)}`;
 const boards = readCatalog(workspace);
 const boardNames = new Map(boards.map(({ id, name }) => [id, name]));
+mkdirSync(assets, { recursive: true });
 const notes = [];
 for (const { id, name } of readFirmwareCatalog(workspace, boards)) {
   const entries = Object.entries(manifest[id] ?? {});
   if (!entries.length) continue;
-  const folder = /^[A-Za-z0-9][\w-]*$/.test(name) ? name : id;
-  const archive = `${folder}.zip`;
-  mkdirSync(path.join(assets, folder), { recursive: true });
-  notes.push(`## ${name}`, '', `- [All board files (${archive})](${versionDownloads}/${archive})`);
+  notes.push(`## ${name}`, '');
   for (const [board, info] of entries) {
     const filename = `${id}-${board}.bin`;
-    copyFileSync(path.join(firmwareRoot, id, board, 'firmware.bin'), path.join(assets, folder, filename), constants.COPYFILE_EXCL);
+    copyFileSync(path.join(firmwareRoot, id, board, 'firmware.bin'), path.join(assets, filename), constants.COPYFILE_EXCL);
     info.download_url = `${releases}/latest/download/${filename}`;
     info.release_tag = tag;
     notes.push(`- [${boardNames.get(board)}](${versionDownloads}/${filename}) (\`${board}\`)`);
   }
-  execFileSync('zip', ['-qr', archive, folder], { cwd: assets });
   notes.push('');
 }
 writeFileSync(manifestPath, JSON.stringify(manifest));

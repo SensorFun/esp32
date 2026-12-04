@@ -93,7 +93,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_tag: ${{ steps.prepare_release.outputs.tag }}
-      release_title: ${{ steps.prepare_release.outputs.title }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -135,14 +134,12 @@ jobs:
               echo '::error::Choose a valid release tag such as v1.0.0.'
               exit 1
             fi
-            title="${tag}"
           else
             read -r release_date release_time <<< "$(date -u +'%Y-%m-%d %H:%M:%S')"
-            tag="firmware-${release_date}-${release_time//:/}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-            title="${tag#firmware-}"
+            tag="${release_date}-${release_time//:/}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
           fi
           node scripts/prepare-firmware-release.mjs dist "${GITHUB_REPOSITORY}" "${tag}" release-assets
-          printf 'tag=%s\ntitle=%s\n' "${tag}" "${title}" >> "${GITHUB_OUTPUT}"
+          printf 'tag=%s\n' "${tag}" >> "${GITHUB_OUTPUT}"
         working-directory: site
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
@@ -171,7 +168,6 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.site.outputs.release_tag }}
-          RELEASE_TITLE: ${{ needs.site.outputs.release_title }}
         run: |
           timestamp=$(date -u +'%Y-%m-%d %H:%M:%S UTC')
           refs=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
@@ -183,8 +179,8 @@ jobs:
             printf 'Flash images for commit %s, published %s.\n\n' "${GITHUB_SHA}" "${timestamp}"
             cat release-assets/release-notes.md
           } > firmware-release-notes.md
-          gh release create "${RELEASE_TAG}" release-assets/*/*.bin release-assets/*.zip \
-            --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --title "${RELEASE_TITLE}" \
+          gh release create "${RELEASE_TAG}" release-assets/*.bin \
+            --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --title "${RELEASE_TAG}" \
             --latest --notes-file firmware-release-notes.md
 
   deploy:

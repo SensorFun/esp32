@@ -199,9 +199,10 @@ In CI, a job lists the pairs, a matrix job builds each one and uploads
 `firmware-<project>-<board>`, and the site job downloads them into
 `build/firmware`, runs `npm test`, builds the site with the packages under
 `firmware/`, and checks that every pair is bundled. Each publish from `main`
-creates a GitHub release with a UTC timestamp and one `<project>-<board>.bin`
-asset per board and project. Its WebRTC section links to each board and to
-`WebRTC.zip`, which contains all WebRTC `.bin` files in a `WebRTC/` folder.
+creates a GitHub release tagged and titled with a UTC timestamp, such as
+`2026-12-04-222411-<run id>-<attempt>`, with one `<project>-<board>.bin` asset
+per board and project. GitHub lists release assets flat, so the release notes
+group the links under one heading per project, such as **WebRTC**.
 The workflow marks that release as **Latest** and
 then deploys to GitHub Pages. The flasher's download links use
 `/releases/latest/download/` and browser flashing uses the packages bundled
