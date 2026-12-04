@@ -135,11 +135,11 @@ jobs:
               echo '::error::Choose a valid release tag such as v1.0.0.'
               exit 1
             fi
-            title="Firmware ${tag}"
+            title="${tag}"
           else
             read -r release_date release_time <<< "$(date -u +'%Y-%m-%d %H:%M:%S')"
             tag="firmware-${release_date}-${release_time//:/}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-            title="Firmware ${release_date} ${release_time} UTC"
+            title="${tag#firmware-}"
           fi
           node scripts/prepare-firmware-release.mjs dist "${GITHUB_REPOSITORY}" "${tag}" release-assets
           printf 'tag=%s\ntitle=%s\n' "${tag}" "${title}" >> "${GITHUB_OUTPUT}"
