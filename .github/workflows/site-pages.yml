@@ -91,6 +91,9 @@ jobs:
   site:
     needs: [firmware, checks]
     runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.prepare_release.outputs.tag }}
+      release_title: ${{ steps.prepare_release.outputs.title }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -122,13 +125,30 @@ jobs:
         working-directory: site
       - name: Prepare firmware release and download links
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        run: node scripts/prepare-firmware-release.mjs dist "${GITHUB_REPOSITORY}" release-assets
+        id: prepare_release
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          if [[ -n "${RELEASE_TAG}" ]]; then
+            tag="${RELEASE_TAG}"
+            if [[ ! "${tag}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! git check-ref-format "refs/tags/${tag}"; then
+              echo '::error::Choose a valid release tag such as v1.0.0.'
+              exit 1
+            fi
+            title="Firmware ${tag}"
+          else
+            read -r release_date release_time <<< "$(date -u +'%Y-%m-%d %H:%M:%S')"
+            tag="firmware-${release_date}-${release_time//:/}-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
+            title="Firmware ${release_date} ${release_time} UTC"
+          fi
+          node scripts/prepare-firmware-release.mjs dist "${GITHUB_REPOSITORY}" "${tag}" release-assets
+          printf 'tag=%s\ntitle=%s\n' "${tag}" "${title}" >> "${GITHUB_OUTPUT}"
         working-directory: site
       - uses: actions/upload-artifact@v4
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         with:
           name: release-firmware-assets
-          path: site/release-assets/*.bin
+          path: site/release-assets/
           if-no-files-found: error
           overwrite: true
       - uses: actions/upload-pages-artifact@v3
@@ -150,28 +170,22 @@ jobs:
       - name: Publish firmware on GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_TAG: ${{ needs.site.outputs.release_tag }}
+          RELEASE_TITLE: ${{ needs.site.outputs.release_title }}
         run: |
           timestamp=$(date -u +'%Y-%m-%d %H:%M:%S UTC')
-          if [[ -n "${RELEASE_TAG}" ]]; then
-            tag="${RELEASE_TAG}"
-            if [[ ! "${tag}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || ! git check-ref-format "refs/tags/${tag}"; then
-              echo '::error::Choose a valid release tag such as v1.0.0.'
-              exit 1
-            fi
-            title="Firmware ${tag}"
-          else
-            tag="firmware-$(date -u +'%Y-%m-%d-%H%M%S')-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-            title="Firmware ${timestamp}"
-          fi
-          refs=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${tag}" "refs/tags/${tag}^{}")
+          refs=$(git ls-remote "https://github.com/${GITHUB_REPOSITORY}.git" "refs/tags/${RELEASE_TAG}" "refs/tags/${RELEASE_TAG}^{}")
           if [[ -n "${refs}" && "$(awk 'END { print $1 }' <<< "${refs}")" != "${GITHUB_SHA}" ]]; then
             echo '::error::The release tag already points to a different commit.'
             exit 1
           fi
-          gh release create "${tag}" release-assets/*.bin --repo "${GITHUB_REPOSITORY}" \
-            --target "${GITHUB_SHA}" --title "${title}" --latest \
-            --notes "Flash images for commit ${GITHUB_SHA}, published ${timestamp}."
+          {
+            printf 'Flash images for commit %s, published %s.\n\n' "${GITHUB_SHA}" "${timestamp}"
+            cat release-assets/release-notes.md
+          } > firmware-release-notes.md
+          gh release create "${RELEASE_TAG}" release-assets/*/*.bin release-assets/*.zip \
+            --repo "${GITHUB_REPOSITORY}" --target "${GITHUB_SHA}" --title "${RELEASE_TITLE}" \
+            --latest --notes-file firmware-release-notes.md
 
   deploy:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'

@@ -129,8 +129,10 @@ opens one project directly, so a project page can link to its firmware.
 
 1. **Firmware**: pick a project under **Firmware source**, then its board
    card; boards without a package show *No firmware yet*, and a ready package
-   offers **Download firmware file** (a single full image from the latest GitHub
-   release on the published site). Or choose
+   offers **Download firmware file**. On the published site, **Firmware version**
+   defaults to **Latest (flashable)** and lists older GitHub releases that have
+   a `.bin` for the selected board. Select an older version to download its file.
+   To flash directly from the catalog, select **Latest (flashable)**. Or choose
    **Upload your firmware** and select one `.bin`, read in the browser and
    sent only to the board. The page reads its ESP image header:
    - an app image (for example `build/webrtc/<board>/webrtc.bin`) keeps the
@@ -198,7 +200,9 @@ In CI, a job lists the pairs, a matrix job builds each one and uploads
 `build/firmware`, runs `npm test`, builds the site with the packages under
 `firmware/`, and checks that every pair is bundled. Each publish from `main`
 creates a GitHub release with a UTC timestamp and one `<project>-<board>.bin`
-asset per board and project. The workflow marks that release as **Latest** and
+asset per board and project. Its WebRTC section links to each board and to
+`WebRTC.zip`, which contains all WebRTC `.bin` files in a `WebRTC/` folder.
+The workflow marks that release as **Latest** and
 then deploys to GitHub Pages. The flasher's download links use
 `/releases/latest/download/` and browser flashing uses the packages bundled
 with the site.

@@ -148,11 +148,24 @@ with sync_playwright() as p:
     for board in ('esp32_ai-thinker_cam', 'esp32s3n16r8_espressif_cam'):
         write_build(hosted / 'webrtc' / board, board, catalog[board]['target'])
     missing = 'esp32s3n16r8_goouuu_cam'
-    github_download = 'https://github.com/SensorFun/esp32/releases/latest/download/webrtc-esp32s3n16r8_espressif_cam.bin'
+    releases_url = 'https://github.com/SensorFun/esp32/releases'
+    asset_name = 'webrtc-esp32s3n16r8_espressif_cam.bin'
+    github_download = f'{releases_url}/latest/download/{asset_name}'
     manifest = {'webrtc': {
         'esp32_ai-thinker_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False},
-        'esp32s3n16r8_espressif_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False, 'download_url': github_download},
+        'esp32s3n16r8_espressif_cam': {'commit': 'abc123def456', 'built': 1763200000, 'frame_grabber': 'ov', 'private': False, 'download_url': github_download, 'release_tag': 'v2.0.0'},
     }}
+    def release(tag, filename=asset_name):
+        return {'tag_name': tag, 'name': f'Firmware {tag}', 'assets': [{
+            'name': filename, 'state': 'uploaded', 'browser_download_url': f'{releases_url}/download/{tag}/{filename}',
+        }]}
+    def serve_releases(route):
+        if route.request.url.endswith('&page=1'):
+            return route.fulfill(json=[release('v2.0.0'), release('v1.1.0', 'webrtc-esp32_ai-thinker_cam.bin')],
+                                 headers={'Link': '<https://api.github.com/repos/SensorFun/esp32/releases?per_page=100&page=2>; rel="next"',
+                                          'Access-Control-Expose-Headers': 'Link'})
+        assert route.request.url.endswith('&page=2')
+        return route.fulfill(json=[release('v1.0.0')])
     firmware_catalog = {path.stem: yaml.safe_load(path.read_text()) for path in sorted((workspace / 'projects').glob('*/config/*.yaml')) if path.stem == path.parent.parent.name}
     def serve_firmware(route):
         relative = route.request.url.split('/firmware/', 1)[1].split('?')[0]
@@ -182,9 +195,11 @@ with sync_playwright() as p:
         page = context.new_page()
         page.on('pageerror', lambda error: errors.append(str(error)))
         page.route('**/firmware/**', serve_firmware)
+        page.route('https://api.github.com/repos/SensorFun/esp32/releases?*', serve_releases)
         page.goto(flasher_url)
         expect(page).to_have_title('Flasher · ESP32 · SensorFun')
         expect(page.get_by_role('heading', name='Flash firmware', exact=True)).to_be_visible()
+        expect(page.get_by_label('Firmware source').locator('option:checked')).to_have_text('WebRTC')
         expect(page.get_by_text('This browser cannot flash boards')).to_have_count(0)
         tabs = page.get_by_role('tablist', name='Flasher setup')
         expect(tabs.get_by_role('tab')).to_have_text(['Firmware', 'USB Port', 'Flash'])
@@ -232,6 +247,19 @@ with sync_playwright() as p:
         expect(download).to_have_attribute('href', github_download)
         box = download.bounding_box()
         assert box['height'] >= 44 and 0 <= box['x'] <= width - box['width']
+        version = page.get_by_label('Firmware version')
+        expect(version.locator('option')).to_have_text(['Latest (flashable)', 'Firmware v1.0.0'])
+        box = version.bounding_box()
+        assert box['height'] >= 44 and 0 <= box['x'] <= width - box['width']
+        if width <= 600:
+            assert version.evaluate('(select)=>parseFloat(getComputedStyle(select).fontSize)>=16')
+        version.select_option('v1.0.0')
+        expect(download).to_have_attribute('href', f'{releases_url}/download/v1.0.0/{asset_name}')
+        flasher_tab(page, 'Flash')
+        expect(flash).to_be_disabled()
+        flasher_tab(page, 'Firmware')
+        version.select_option('')
+        expect(download).to_have_attribute('href', github_download)
         expect(summary.locator('table')).to_have_count(0)
         assert cards.first.bounding_box()['height'] >= 44
         flasher_tab(page, 'Flash')
@@ -473,8 +501,8 @@ with sync_playwright() as p:
             expect(page.get_by_test_id('flash-status')).to_contain_text('Settings cleared. Firmware written and verified.')
             assert page.evaluate('window.operations') == ['erase', 'erase', 'flash']
             # Wi-Fi setup opens after a WebRTC flash; closing it frees the port.
-            page.get_by_role('dialog', name='Provision WebRTC camera').get_by_role('button', name='Close').click()
-            expect(page.get_by_role('dialog', name='Provision WebRTC camera')).to_be_hidden()
+            page.get_by_role('dialog', name='Provision WebRTC').get_by_role('button', name='Close').click()
+            expect(page.get_by_role('dialog', name='Provision WebRTC')).to_be_hidden()
             clear_settings.uncheck()
             page.get_by_role('button', name='Flash firmware (keep settings)', exact=True).click()
             page.wait_for_function('window.nvsConnections===5')
@@ -482,7 +510,7 @@ with sync_playwright() as p:
             expect(page.get_by_test_id('flash-status')).to_have_text('Firmware written and verified. Board restarted.')
             assert page.evaluate('window.operations') == ['erase', 'erase', 'flash', 'flash']
             # The popup runs the firmware's own setup page over USB.
-            popup = page.get_by_role('dialog', name='Provision WebRTC camera')
+            popup = page.get_by_role('dialog', name='Provision WebRTC')
             expect(popup).to_be_visible()  # Opens automatically after flashing.
             setup = page.frame_locator('.flasher-provisioning iframe')
             expect(setup.locator('#status')).to_have_text('Choose your network from the list.')
@@ -546,7 +574,7 @@ with sync_playwright() as p:
             assert page.get_by_role('button', name='Provision', exact=True).is_enabled()
             # The board must run the project being provisioned.
             provision = page.get_by_role('button', name='Provision', exact=True)
-            for reported, message in (('blink', 'This board runs blink firmware, but WebRTC camera is selected.'),
+            for reported, message in (('blink', 'This board runs blink firmware, but WebRTC is selected.'),
                                       (None, "This board's firmware does not say which project it runs.")):
                 page.evaluate('value => { window.testBoardProject = value ?? undefined; }', reported)
                 provision.click()

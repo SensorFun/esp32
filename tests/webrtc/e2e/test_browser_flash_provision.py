@@ -7,7 +7,7 @@ setup popup that opens afterwards, the way a first-time user would.
    flash over Web Serial (esptool-js), so the board starts with no saved Wi-Fi
    or camera password. It must wait for USB provisioning; Wi-Fi setup is
    USB-only and the board never opens a setup access point.
-3. The "Provision WebRTC camera" popup opens by itself and shows the firmware's
+3. The "Provision WebRTC" popup opens by itself and shows the firmware's
    own setup page. Choose the network, enter the Wi-Fi and camera passwords,
    and wait for "Connected".
 4. Check the page links the remote viewer for this camera's ID, and that the
@@ -315,7 +315,7 @@ def test_browser_flash_then_usb_provision(board, board_credentials):
                 raise
 
             print('Setting up Wi-Fi in the USB popup…', flush=True)
-            popup = page.get_by_role('dialog', name='Provision WebRTC camera')
+            popup = page.get_by_role('dialog', name='Provision WebRTC')
             expect(popup).to_be_visible()  # Opens by itself after a WebRTC flash.
             setup = page.frame_locator('.flasher-provisioning iframe')
             status = setup.locator('#status')

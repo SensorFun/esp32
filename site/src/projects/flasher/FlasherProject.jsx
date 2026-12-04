@@ -6,6 +6,7 @@ import { Icon } from '../../components/Icon';
 import { boards, firmwares } from 'virtual:board-catalog';
 import { checkLayout, chipId, chipName, inspectImage, isEsp32Port, md5, parseFlasherArgs, portLabel } from './plan.mjs';
 import { resetNvs } from './nvs.mjs';
+import { boardReleases, fetchFirmwareReleases, firmwareRepository } from './releases.mjs';
 import { sitePath } from '../../routes.mjs';
 import { UsbProvisioning } from './UsbProvisioning';
 import '../../../../projects/common/camera_ui/settings.js';
@@ -78,6 +79,8 @@ export function FlasherProject() {
   const offered = firmwares.find(item => item.id === project);
   const offeredBoards = boards.filter(board => offered?.boards.includes(board.id));
   const [boardId, setBoardId] = useState('');
+  const [releaseTag, setReleaseTag] = useState('');
+  const [releaseHistory, setReleaseHistory] = useState(null);
   const [firmware, setFirmware] = useState(null);
   const [firmwareError, setFirmwareError] = useState('');
   const [port, setPort] = useState(null);
@@ -98,6 +101,14 @@ export function FlasherProject() {
   const flashBusy = state === 'flashing' || state === 'resetting';
   const busy = flashBusy || showUsb;
   const load = useRef(0);
+  const info = boardId && packages?.[project]?.[boardId];
+  const repository = firmwareRepository(info?.download_url);
+  const filename = `${project}-${boardId}.bin`;
+  const history = releaseHistory?.repository === repository ? releaseHistory : null;
+  const releases = history?.releases ?? null;
+  const previousReleases = releases ? boardReleases(releases, repository, filename, info?.release_tag) : [];
+  const archived = previousReleases.find(release => release.tag === releaseTag);
+  const downloadUrl = archived?.url ?? info?.download_url;
 
   useEffect(() => {
     let active = true;
@@ -107,6 +118,15 @@ export function FlasherProject() {
       .then(manifest => { if (active) setPackages(manifest ?? {}); });
     return () => { active = false; };
   }, []);
+
+  useEffect(() => {
+    if (!repository || releases) return undefined;
+    const controller = new AbortController();
+    fetchFirmwareReleases(repository, controller.signal)
+      .then(releases => { if (!controller.signal.aborted) setReleaseHistory({ repository, releases }); })
+      .catch(() => { if (!controller.signal.aborted) setReleaseHistory({ repository, releases: null }); });
+    return () => controller.abort();
+  }, [repository, releases]);
 
   // One board at a time: keep the selected port while it stays connected, and
   // reuse a single port this site was allowed before.
@@ -140,7 +160,19 @@ export function FlasherProject() {
   }
   function selectBoard(board) {
     setBoardId(board.id);
+    setReleaseTag('');
     show(loadFirmware(hostedRoot(project, board)));
+  }
+  function selectProject(id) {
+    setProject(id);
+    window.history.replaceState(null, '', `?project=${id}`);
+    setBoardId('');
+    setReleaseTag('');
+    load.current++;
+    setFirmware(null);
+    setFirmwareError('');
+    setState('idle');
+    setStatus('');
   }
   function uploadFile(file) {
     if (!file) return;
@@ -246,9 +278,8 @@ export function FlasherProject() {
   }
 
   const portInfo = port?.getInfo() ?? {};
-  const ready = supported && port && !busy && (writeFirmware ? firmware : clearSettings);
+  const ready = supported && port && !busy && (writeFirmware ? firmware && !archived : clearSettings);
   const selectedBoard = boards.find(board => board.id === boardId);
-  const info = boardId && packages?.[project]?.[boardId];
   const upload = firmware?.upload;
   const next = upload ? firmware.firmware : offered;
   let actionLabel = 'Choose an action';
@@ -261,7 +292,7 @@ export function FlasherProject() {
 
     <sensorfan-camera-tabs data-label="Flasher setup" data-layout="horizontal">
     <section className="rtc-panel flasher-step" data-label="Firmware">
-      <div className="flasher-source"><label htmlFor="firmware-source">Firmware source</label><select id="firmware-source" disabled={busy} value={project} onChange={event => { setProject(event.target.value); window.history.replaceState(null, '', `?project=${event.target.value}`); setBoardId(''); load.current++; setFirmware(null); setFirmwareError(''); setState('idle'); setStatus(''); }}>{firmwares.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}<option value="upload">Upload your firmware</option></select></div>
+      <div className="flasher-source"><label htmlFor="firmware-source">Firmware source</label><select id="firmware-source" disabled={busy} value={project} onChange={event => selectProject(event.target.value)}>{firmwares.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}<option value="upload">Upload your firmware</option></select></div>
       {offered && <><p>{offered.description} Choose your board below.</p>
       <fieldset className="flasher-boards" disabled={busy}><legend className="flasher-hidden">Board</legend>{offeredBoards.map(board => {
         const available = packages?.[project]?.[board.id];
@@ -280,10 +311,22 @@ export function FlasherProject() {
         <input ref={fileInput} type="file" accept=".bin,application/octet-stream" hidden aria-label="Firmware file" onChange={event => { uploadFile(event.target.files[0]); event.target.value = ''; }} />
       </div>}
       {firmwareError && <p className="flasher-error" role="alert">{firmwareError}</p>}
-      {firmware && <div className="flasher-firmware" data-testid="firmware-summary">
-        <dl>{selectedBoard && <div><dt>Board</dt><dd>{selectedBoard.name}</dd></div>}{upload && <div><dt>File</dt><dd>{firmware.label}</dd></div>}<div><dt>Chip</dt><dd>{chipName(firmware.chip)}</dd></div>{upload && <div><dt>Type</dt><dd>{upload.kind === 'app' ? `App image${upload.project ? ` · ${upload.project}` : ''}${upload.version ? ` ${upload.version}` : ''}` : 'Full flash image'}</dd></div>}{info && <div><dt>Built</dt><dd>{builtDate(info.built)} · {info.local ? 'Local build' : info.commit}</dd></div>}<div><dt>Flash</dt><dd>{upload ? "Board's current settings" : `${firmware.flashSize} · ${firmware.flashMode.toUpperCase()} · ${firmware.flashFreq}`}</dd></div></dl>
+      {repository && <div className="flasher-source">
+        <label htmlFor="firmware-version">Firmware version</label>
+        <select id="firmware-version" value={archived?.tag ?? ''} disabled={busy} onChange={event => setReleaseTag(event.target.value)}>
+          <option value="">Latest (flashable)</option>
+          {previousReleases.map(release => <option key={release.tag} value={release.tag}>{release.label}</option>)}
+        </select>
+        {!history && <p className="flasher-note" role="status">Loading previous builds from GitHub…</p>}
+        {history && !history.releases && <a className="button rtc-secondary" href={`https://github.com/${repository}/releases`}>Browse previous builds on GitHub</a>}
+      </div>}
+      {(firmware || downloadUrl) && <div className="flasher-firmware" data-testid="firmware-summary">
+        {firmware && <dl>{selectedBoard && <div><dt>Board</dt><dd>{selectedBoard.name}</dd></div>}{upload && <div><dt>File</dt><dd>{firmware.label}</dd></div>}<div><dt>Chip</dt><dd>{chipName(firmware.chip)}</dd></div>{upload && <div><dt>Type</dt><dd>{upload.kind === 'app' ? `App image${upload.project ? ` · ${upload.project}` : ''}${upload.version ? ` ${upload.version}` : ''}` : 'Full flash image'}</dd></div>}
+          {(archived || info?.release_tag) && <div><dt>Release tag</dt><dd>{archived?.tag ?? info.release_tag}</dd></div>}
+          {info && !archived && <div><dt>Built</dt><dd>{builtDate(info.built)} · {info.local ? 'Local build' : info.commit}</dd></div>}
+          {!archived && <div><dt>Flash</dt><dd>{upload ? "Board's current settings" : `${firmware.flashSize} · ${firmware.flashMode.toUpperCase()} · ${firmware.flashFreq}`}</dd></div>}</dl>}
         {upload?.kind === 'app' && <p className="flasher-note">The board must already have a bootloader and partition table with an app at 0x{upload.address.toString(16)}, for example from flashing one of the boards above once.</p>}
-        {info && !info.local && <a className="button rtc-secondary" href={info.download_url ?? sitePath(`/firmware/${project}/${boardId}/firmware.bin`)} download={info.download_url ? undefined : `${project}-${boardId}.bin`}>Download firmware file</a>}
+        {info && !info.local && <a className="button rtc-secondary" href={downloadUrl ?? sitePath(`/firmware/${project}/${boardId}/firmware.bin`)} download={downloadUrl ? undefined : filename}>Download firmware file</a>}
         {upload?.kind === 'full' && <p className="flasher-note">A complete flash image replaces existing firmware and settings, including saved Wi-Fi credentials.</p>}
       </div>}
     </section>
@@ -313,6 +356,7 @@ export function FlasherProject() {
         </details>
       )}
       <button type="button" className="button rtc-primary flasher-go" disabled={!ready} onClick={applyFlashActions}>{flashBusy ? 'Working…' : actionLabel}</button>
+      {archived && writeFirmware && <p className="flasher-note">Choose Latest in the Firmware tab to flash over USB.</p>}
       {supported && next?.provisioning && <button type="button" className="button rtc-secondary flasher-provision" disabled={!port || busy} onClick={() => setShowUsb(true)}>Provision</button>}
       {state !== 'idle' && !resetMode && <div className="flasher-progress" data-state={state}><progress max="1" value={progress} aria-label="Flashing progress" /><span>{Math.round(progress * 100)}%</span></div>}
       <p role="status" className="flasher-status" data-testid="flash-status">{status}</p>

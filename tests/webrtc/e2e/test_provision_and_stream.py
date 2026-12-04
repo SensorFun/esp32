@@ -153,7 +153,7 @@ def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_pa
         page.get_by_role('button', name='Select USB port').click()
         page.get_by_role('tab', name='Flash', exact=True).click()
         page.get_by_role('button', name='Provision', exact=True).click()
-        popup = page.get_by_role('dialog', name='Provision WebRTC camera')
+        popup = page.get_by_role('dialog', name='Provision WebRTC')
         setup = page.frame_locator('.flasher-provisioning iframe')
         status = setup.locator('#status')
 
