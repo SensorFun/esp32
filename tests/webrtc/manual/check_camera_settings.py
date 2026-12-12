@@ -94,12 +94,21 @@ def group_of(values, reply, group):
     return {name: value for name, value in values.items() if name in names}
 
 
+def editable(values, reply):
+    """The values a panel's form sends: it leaves out fields the camera disables."""
+    disabled = {field['name'] for field in reply['fields'] if field.get('disabled')}
+    return {name: value for name, value in values.items() if name not in disabled}
+
+
 def changed_motion(reply):
-    """A different valid value for every motion setting the camera offers."""
+    """A different valid value for every motion setting the camera lets us edit."""
     changed, fixed = {}, []
     for field in reply['fields']:
         name, current = field['name'], reply['values'][field['name']]
-        if field['type'] == 'boolean':
+        if field.get('disabled'):  # Such as Telegram alerts without a bot token.
+            changed[name] = current
+            print(f'Motion setting disabled by the camera, kept: {name}', flush=True)
+        elif field['type'] == 'boolean':
             changed[name] = not current
         elif field['type'] == 'select':
             others = [option['value'] for option in field['options'] if option['value'] != current]
@@ -267,7 +276,8 @@ with sync_playwright() as p, ExitStack() as serial_handles:
             reply = click_motion(page, group, 'Reset to Default', 'live')
             expected = group_of(motion_reset, reply, group)
             assert_settings(motion_values(reply, group), expected, f'{tab} reset acknowledgement')
-            assert_settings(page.locator(selector).evaluate('panel => panel.collect()'), expected, f'{tab} form after reset')
+            assert_settings(page.locator(selector).evaluate('panel => panel.collect()'), editable(expected, reply),
+                            f'{tab} form after reset')
         assert_settings(motion_values(motion_get(page)), motion_reset, 'Motion settings after reset')
         if save:
             assert_settings(click_settings(page, 'Save', 'saved'), camera_reset, 'Saved camera defaults')
@@ -304,7 +314,8 @@ with sync_playwright() as p, ExitStack() as serial_handles:
         for group, (selector, tab) in MOTION_PANELS.items():
             open_tab(page, tab)
             wanted = group_of(expected_motion, described, group)
-            assert_settings(fill_and_save_motion(page.locator(selector), wanted), wanted, f'{tab} values sent by Save')
+            sent = editable(wanted, described)
+            assert_settings(fill_and_save_motion(page.locator(selector), sent), sent, f'{tab} values sent by Save')
             reply = motion_reply(page, tab, 'Save', 'saved')
             assert_settings(motion_values(reply, group), wanted, f'{tab} save acknowledgement')
         page = reboot(page)
