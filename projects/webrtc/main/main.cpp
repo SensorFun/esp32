@@ -6,6 +6,7 @@
 #include "esp_core_dump.h"
 #include "esp_flash.h"
 #include "provisioning.h"
+#include "telegram_alerts.h"
 #include "local_http.h"
 #include "tls_identity.h"
 #include "camera_controls.h"
@@ -1162,9 +1163,11 @@ void worker(common::Application &app) {
 }
 extern "C" void app_main() {
     static common::Application app(common_board_config);
+    provisioning_set_usb_handler(telegram_alerts::usb_command);
     // Wi-Fi enables the hardware entropy source before generating secrets.
     // Provisioning generates the shared identity before opening its server.
     ESP_ERROR_CHECK(app.setup());
+    telegram_alerts::start();
     ESP_ERROR_CHECK(media_lib_add_default_adapter());
     // Every frame is encrypted on the data channel. AES-128-GCM uses the
     // chip's AES accelerator; the library's default, ChaCha20-Poly1305, runs

@@ -115,7 +115,7 @@ int main() {
         harness = r'''
 const vm=require('node:vm'),assert=require('node:assert/strict');
 const elements={};
-for(const id of ['setup','ssid','manual-ssid','manual-network','password','camera-access','camera-password','camera-password-option','change-camera-password','refresh','save','status','local-viewer','local-viewer-link','remote-viewer','remote-viewer-link']) {
+for(const id of ['setup','ssid','manual-ssid','manual-network','password','camera-access','camera-password','camera-password-option','change-camera-password','refresh','save','status','local-viewer','local-viewer-link','remote-viewer','remote-viewer-link','telegram-setup','telegram-token','telegram-status']) {
     elements[id]={value:'',disabled:false,textContent:'',children:[],handlers:{},
         addEventListener(name,fn){this.handlers[name]=fn;},
         replaceChildren(){this.children=[];},append(child){this.children.push(child);}};
@@ -137,6 +137,7 @@ const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
     assert.equal(elements.ssid.children[2].value,'1');
     assert.equal(elements['manual-network'].hidden,true);
     assert.equal(elements['camera-password-option'].hidden,true);
+    assert.equal(elements['telegram-setup'].hidden,true,'Older firmware has no Telegram setup');
     elements.ssid.value='0';
     reply({ssids:['Other network'],camera_password_required:true});
     await elements.refresh.handlers.click();
@@ -155,6 +156,7 @@ const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
     assert.equal(request.options.body.get('password'),'example&key');
     assert.equal(elements.password.value,'');
     assert.equal(request.options.body.get('camera_password'),'synthetic-test-vector');
+    assert.equal(request.options.body.has('telegram_token'),false);
     assert.equal(request.options.body.has('signal_server'),false);
     assert.equal(request.options.body.has('signal_server_url'),false);
     assert.equal(elements['camera-password'].value,'');
@@ -165,10 +167,19 @@ const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
     assert.equal(elements['manual-network'].hidden,false);
     assert.equal(elements['manual-ssid'].required,true);
     elements['manual-ssid'].value='Hidden network';
-    reply({ssids:[],camera_password_required:false,camera_password_saved:true});await elements.refresh.handlers.click();
+    reply({ssids:[],camera_password_required:false,camera_password_saved:true,telegram_state:'ready'});await elements.refresh.handlers.click();
     assert.equal(elements.ssid.value,'manual');
     assert.equal(elements['manual-ssid'].value,'Hidden network');
     assert.equal(elements['camera-password-option'].hidden,false);
+    const token=elements['telegram-token'];
+    assert.equal(elements['telegram-setup'].hidden,false);
+    assert.equal(token.disabled,false);
+    assert.match(elements['telegram-status'].textContent,/field empty disables it/);
+    token.value='123:test-token';
+    reply({state:'connecting'},202);await elements.setup.handlers.submit({preventDefault(){}});
+    assert.equal(calls.at(-1).options.body.get('telegram_token'),'123:test-token');
+    reply({state:'provisioning'});await timers.shift()();
+    assert.equal(token.value,'123:test-token','A failed connection must not turn a retry into a disable');
     const change=elements['change-camera-password'],cameraPassword=elements['camera-password'];
     assert.equal(cameraPassword.disabled,true);
     change.checked=true;change.handlers.change();
@@ -181,7 +192,13 @@ const flush=async()=>{for(let i=0;i<8;i++)await Promise.resolve();};
     assert.equal(calls.at(-1).options.body.has('camera_password'),false);
     assert.equal(calls.at(-1).options.body.has('signal_server'),false);
     assert.equal(calls.at(-1).options.body.has('signal_server_url'),false);
-    reply({state:'connected',ip:'192.0.2.25',local_url:'https://192.0.2.25/'});await timers.shift()();
+    reply({state:'connected',ip:'192.0.2.25',local_url:'https://192.0.2.25/',telegram_state:'searching'});await timers.shift()();
+    assert.equal(token.value,'');
+    assert.match(elements['telegram-status'].textContent,/Looking for your group/);
+    reply({state:'ready'});await timers.shift()();
+    assert.equal(calls.at(-1).path,'/api/telegram');
+    assert.match(elements['telegram-status'].textContent,/Telegram is ready/);
+    assert.equal(timers.length,0);
     assert.match(elements.status.textContent,/settings are saved/);
     assert.equal(elements['local-viewer'].hidden,false);
     assert.equal(elements['local-viewer-link'].href,'https://192.0.2.25/');

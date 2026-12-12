@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -21,7 +22,14 @@ HEADERS = {
     "esp_err.h": """#pragma once
 using esp_err_t = int;
 enum { ESP_OK, ESP_FAIL, ESP_ERR_INVALID_ARG, ESP_ERR_NO_MEM, ESP_ERR_INVALID_SIZE,
-       ESP_ERR_INVALID_RESPONSE, ESP_ERR_NOT_SUPPORTED, ESP_ERR_TIMEOUT };
+       ESP_ERR_INVALID_RESPONSE, ESP_ERR_NOT_SUPPORTED, ESP_ERR_TIMEOUT,
+       ESP_ERR_INVALID_STATE };
+const char *esp_err_to_name(esp_err_t);
+""",
+    "esp_log.h": r"""#pragma once
+#include <cstdio>
+#define ESP_LOGW(tag, ...) do { std::fprintf(stderr, "%s: ", tag); \
+    std::fprintf(stderr, __VA_ARGS__); std::fputc('\n', stderr); } while (0)
 """,
     "sdkconfig.h": "#define CONFIG_MBEDTLS_CERTIFICATE_BUNDLE 1\n",
     "esp_crt_bundle.h": "#pragma once\ninline int esp_crt_bundle_attach(void *) { return 0; }\n",
@@ -100,6 +108,131 @@ class TestTelegram(unittest.TestCase):
         except FileNotFoundError as error:
             raise unittest.SkipTest(str(error)) from error
 
+    def test_requests_without_a_bot_token_log_and_skip_http(self):
+        media = self.executable.parent / "sensor.jpg"
+        media.write_bytes(b"image")
+        for action, text, value, extra in (
+            ("send", "Motion detected", 42, ""),
+            ("photo", "Motion detected", 42, media),
+            ("video", "Motion detected", 42, media),
+            ("document", "Motion detected", 42, media),
+            ("create", "Test camera", 17, ""),
+            ("delete", "", 42, ""),
+            ("identity", "", 0, ""),
+            ("discover", "", 17, ""),
+            ("poll", "TestBot", 0, 0),
+        ):
+            for chat_id in (0, -12345):
+                with self.subTest(action=action, chat_id=chat_id):
+                    result = subprocess.run(
+                        [self.executable, action, str(chat_id), text, str(value), "0", str(extra)],
+                        input="\n", text=True, capture_output=True, check=True, timeout=5,
+                    )
+                    self.assertNotIn("request\n", result.stdout)
+                    self.assertEqual(result.stdout.splitlines()[0], f"result 8 0 0 {value}")
+                    self.assertEqual(result.stderr.strip(), "telegram: Telegram is not connected. No bot token configured.")
+
+    def test_webrtc_discards_motion_alert_when_telegram_is_disabled(self):
+        main = ROOT / "projects/webrtc/main"
+        shared = ROOT / "projects/common"
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            stubs = {
+                "esp_err.h": HEADERS["esp_err.h"],
+                "esp_camera.h": "#pragma once\nstruct camera_fb_t;\n",
+                "esp_heap_caps.h": """#pragma once
+#include <cstddef>
+constexpr int MALLOC_CAP_SPIRAM = 1, MALLOC_CAP_8BIT = 2;
+void *heap_caps_malloc(size_t, int);
+void heap_caps_free(void *);
+""",
+                "freertos/FreeRTOS.h": """#pragma once
+constexpr int portMAX_DELAY = -1, pdTRUE = 1, pdPASS = 1;
+inline int pdMS_TO_TICKS(int ms) { return ms; }
+""",
+                "freertos/queue.h": """#pragma once
+#include <cstddef>
+using QueueHandle_t = void *;
+QueueHandle_t xQueueCreate(int, size_t);
+int xQueueReceive(QueueHandle_t, void *, int);
+int xQueueSend(QueueHandle_t, const void *, int);
+unsigned uxQueueSpacesAvailable(QueueHandle_t);
+""",
+                "freertos/semphr.h": """#pragma once
+using SemaphoreHandle_t = void *;
+SemaphoreHandle_t xSemaphoreCreateMutex();
+int xSemaphoreTake(SemaphoreHandle_t, int);
+int xSemaphoreGive(SemaphoreHandle_t);
+""",
+                "freertos/task.h": """#pragma once
+using TaskHandle_t = void *;
+int xTaskCreate(void (*)(void *), const char *, int, void *, int, TaskHandle_t *);
+int ulTaskNotifyTake(int, int);
+void xTaskNotifyGive(TaskHandle_t);
+""",
+                "nvs.h": """#pragma once
+#include <cstddef>
+#include "esp_err.h"
+using nvs_handle_t = int;
+constexpr int NVS_READONLY = 0, NVS_READWRITE = 1, ESP_ERR_NVS_NOT_FOUND = 2;
+esp_err_t nvs_open(const char *, int, nvs_handle_t *);
+esp_err_t nvs_get_blob(nvs_handle_t, const char *, void *, size_t *);
+esp_err_t nvs_set_blob(nvs_handle_t, const char *, const void *, size_t);
+esp_err_t nvs_erase_key(nvs_handle_t, const char *);
+esp_err_t nvs_commit(nvs_handle_t);
+void nvs_close(nvs_handle_t);
+""",
+            }
+            for name, source in stubs.items():
+                path = folder / name
+                path.parent.mkdir(exist_ok=True)
+                path.write_text(source)
+            subprocess.run([sys.executable, main / "generate_motion.py", ROOT,
+                            folder / "motion_config.h"], check=True)
+            source = folder / "motion_alert_test.cpp"
+            source.write_text("""
+#include "diagnostics.h"
+#include "esp_heap_caps.h"
+#include "freertos/queue.h"
+#include "provisioning.h"
+#include "telegram_alerts.h"
+#include <cassert>
+#include <cstdlib>
+#include <string_view>
+
+int warnings = 0;
+bool provisioning_is_ready() { return false; }
+int xQueueSend(QueueHandle_t, const void *, int) { std::abort(); }
+unsigned uxQueueSpacesAvailable(QueueHandle_t) { std::abort(); }
+void *heap_caps_malloc(size_t, int) { std::abort(); }
+void heap_caps_free(void *) { std::abort(); }
+void diagnostic_event(const char *level, const char *message) {
+    assert(std::string_view(level) == "warning");
+    assert(std::string_view(message) == "Telegram is not connected. Motion alert skipped.");
+    ++warnings;
+}
+int main() {
+    assert(!telegram_alerts::configured());
+    assert(telegram_alerts::destination() == 0);
+    const uint8_t jpeg[] = {0xff, 0xd8, 0xff, 0xd9};
+    for (uint32_t destination : {0, 1}) {
+        assert(!telegram_alerts::queue_jpeg(destination, jpeg, sizeof(jpeg)));
+    }
+    assert(warnings == 2);
+}
+""")
+            binary = folder / "motion-alert-test"
+            # Discard the worker and USB setup paths. This test exercises the
+            # JPEG entry point while no token or queue exists.
+            subprocess.run([
+                "c++", "-std=c++20", "-Wall", "-Wextra", "-Werror",
+                "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections",
+                "-I", folder, "-I", main, "-I", CJSON, "-I", COMPONENT / "include",
+                "-I", shared / "camera_access/include", "-I", shared / "provisioning/include",
+                main / "telegram_alerts.cpp", source, "-o", binary,
+            ], check=True)
+            subprocess.run([binary], cwd=folder, check=True, timeout=5)
+
     def test_create_topic(self):
         def respond(path, body, *, content_type):
             self.assertEqual(content_type, "application/json")
@@ -110,6 +243,51 @@ class TestTelegram(unittest.TestCase):
         result = run_client(self.executable, respond, "123:test", -1001234567890,
                             "create", "Test sensor")
         self.assertEqual(result, (0, 200, 0, 42))
+
+    def test_topic_creation_reports_supergroup_migration(self):
+        def respond(path, body, *, content_type):
+            self.assertEqual(path, "/bot123:test/createForumTopic")
+            self.assertEqual(json.loads(body), {"chat_id": -12345, "name": "AABBCCDDEEFF"})
+            return 400, '{"ok":false,"parameters":{"migrate_to_chat_id":-1001234567890}}'
+
+        result = run_client(self.executable, respond, "123:test", -12345,
+                            "migrate", "AABBCCDDEEFF")
+        self.assertEqual(result, (1, 400, 0, -1001234567890))
+
+    def test_discovers_first_group_without_acknowledging_updates(self):
+        def respond(path, body, *, content_type):
+            self.assertEqual(path, "/bot123:test/getUpdates")
+            self.assertEqual(json.loads(body), {"limit": 8})
+            return 200, json.dumps({"ok": True, "result": [
+                {"message": {"chat": {"id": 10, "type": "private"}}},
+                {"my_chat_member": {"chat": {"id": -123, "type": "group"},
+                                    "new_chat_member": {"status": "member"}}},
+                {"my_chat_member": {"chat": {"id": -123, "type": "group"},
+                                    "new_chat_member": {"status": "left"}}},
+                {"my_chat_member": {"chat": {"id": -456, "type": "group"},
+                                    "new_chat_member": {"status": "administrator"}}},
+                {"message": {"chat": {"id": -1001234567890, "type": "supergroup"}}},
+            ]})
+
+        result = run_client(self.executable, respond, "123:test", 0, "discover", "")
+        self.assertEqual(result, (0, 200, 0, -456))
+
+    def test_discovery_follows_the_first_groups_migration(self):
+        old = {"id": -12345, "type": "group"}
+        forum = {"id": -1001234567890, "type": "supergroup"}
+        unrelated = {"id": -456, "type": "group"}
+        updates = [
+            {"message": {"chat": old}},
+            {"message": {"chat": unrelated}},
+            {"my_chat_member": {"chat": forum, "new_chat_member": {"status": "member"}}},
+            {"message": {"chat": forum, "migrate_from_chat_id": old["id"]}},
+            {"message": {"chat": old, "migrate_to_chat_id": forum["id"]}},
+            {"message": {"chat": old}},
+        ]
+        result = run_client(self.executable,
+                            lambda *_, **__: (200, json.dumps({"ok": True, "result": updates})),
+                            "123:test", 0, "discover", "")
+        self.assertEqual(result, (0, 200, 0, forum["id"]))
 
     def test_send_message(self):
         text = 'Temperature warning\nCheck "sensor"'
@@ -130,6 +308,38 @@ class TestTelegram(unittest.TestCase):
                                     "send", text, thread_id, silent)
                 self.assertEqual(result, (0, 200, 0, thread_id))
 
+    def test_send_returns_the_id_and_delete_uses_that_id(self):
+        def sent(path, body, *, content_type):
+            self.assertEqual(path, "/bot123:test/sendMessage")
+            self.assertEqual(json.loads(body), {"chat_id": -12345, "text": "Test", "message_thread_id": 42})
+            return 200, '{"ok":true,"result":{"message_id":123,"message_thread_id":42}}'
+
+        result = run_client(self.executable, sent, "123:test", -12345, "send_id", "Test", 42)
+        self.assertEqual(result, (0, 200, 0, 123))
+
+        def deleted(path, body, *, content_type):
+            self.assertEqual(path, "/bot123:test/deleteMessage")
+            self.assertEqual(json.loads(body), {"chat_id": -12345, "message_id": result[3]})
+            return 200, '{"ok":true,"result":true}'
+
+        result = run_client(self.executable, deleted, "123:test", -12345, "delete", "", result[3])
+        self.assertEqual(result, (0, 200, 0, 123))
+
+    def test_delete_rejects_invalid_ids_and_unconfirmed_responses(self):
+        def unexpected(*_, **__):
+            self.fail("An invalid message ID should never reach HTTP")
+
+        result = run_client(self.executable, unexpected, "123:test", -12345, "delete", "", 0)
+        self.assertEqual(result, (2, 0, 0, 0))
+        for status, body, error in (
+            (200, '{"ok":true,"result":false}', 5),
+            (403, '{"ok":false}', 1),
+        ):
+            with self.subTest(status=status):
+                result = run_client(self.executable, lambda *_, **__: (status, body),
+                                    "123:test", -12345, "delete", "", 123)
+                self.assertEqual(result, (error, status, 0, 123))
+
     def test_failed_creation_preserves_topic_id(self):
         for status, body, expected in (
             (429, '{"ok":false,"parameters":{"retry_after":5}}', (1, 429, 5, 17)),
@@ -143,11 +353,12 @@ class TestTelegram(unittest.TestCase):
                 self.assertEqual(result, expected)
 
     def test_uploads_media_and_caption(self):
-        payload = bytes(range(256)) * 12
         for action, method, filename in (
             ("photo", "sendPhoto", "sensor.jpg"), ("video", "sendVideo", "sensor.mp4"),
+            ("document", "sendDocument", "original.jpg"),
         ):
             with self.subTest(action=action), tempfile.TemporaryDirectory() as folder:
+                payload = bytes(range(256)) * (256 if action == "document" else 12)
                 media = Path(folder) / filename
                 media.write_bytes(payload)
 

@@ -16,6 +16,7 @@ SETTINGS = {
     'min_area': ('detection', 'float'), 'grid': ('detection', 'int'),
     'min_texture': ('detection', 'float'), 'smoothing': ('detection', 'int'),
     'trigger_seconds': ('detection', 'float'), 'overlay': ('detection', 'bool'),
+    'notify_telegram': ('detection', 'bool'),
     'record': ('recording', 'bool'), 'post_seconds': ('recording', 'int'),
     'max_clip_seconds': ('recording', 'int'), 'overwrite_oldest': ('recording', 'bool'),
 }

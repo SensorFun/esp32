@@ -35,6 +35,8 @@ detection:
   trigger_seconds: {default: 1, range: [0.1, 10.9, 0.1]}
   # Highlight moving cells over the picture.
   overlay: {default: true, switch: true}
+  # Send a full-resolution JPEG after motion is confirmed.
+  notify_telegram: {default: false, switch: true}
 recording:
   # Store a clip on the SD card while motion lasts.
   record: {default: true, switch: true}

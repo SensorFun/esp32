@@ -8,6 +8,10 @@
 .viewer-link a{display:inline-block;min-height:44px;max-width:100%;align-content:center;vertical-align:middle;overflow-wrap:anywhere}
 #camera-password-option:not([hidden]){display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer}
 #change-camera-password{width:20px;height:20px;min-height:0;margin:0}
+#telegram-setup details{margin-top:12px;padding:0 12px;border:1px solid #b7c3cf;border-radius:8px}
+#telegram-setup summary{padding:12px 0;min-height:44px;box-sizing:border-box;cursor:pointer}
+#telegram-setup ol{margin:0;padding:0 0 12px 24px;overflow-wrap:anywhere}
+#telegram-setup li{margin-bottom:10px}
 </style>
 <h1>Connect to Wi-Fi</h1>
 <p>Select your Wi-Fi network.</p>
@@ -26,9 +30,26 @@
 <input id="camera-password" type="password" minlength="12" maxlength="96" autocomplete="new-password" disabled>
 <p>Use a separate password of 12–96 UTF-8 bytes. Every viewer enters it: on the local network, and with the camera MAC address for remote viewing.</p>
 </div>
+<div id="telegram-setup" hidden>
+<label for="telegram-token">Telegram bot token (optional)</label>
+<input id="telegram-token" type="password" maxlength="128" pattern="[0-9]+:[A-Za-z0-9_\-]+" title="Enter the bot token from BotFather or leave this empty." autocomplete="new-password" autocapitalize="off" spellcheck="false" disabled>
+<small>Sends motion alerts to your Telegram group. Leave empty to disable Telegram.</small>
+<details>
+<summary>How to set up Telegram</summary>
+<ol>
+<li><strong>Create a bot.</strong> In Telegram, open <a href="https://t.me/BotFather" target="_blank" rel="noopener">@BotFather</a>, send <code>/newbot</code> and follow the prompts. Copy the bot token it gives you and keep it private.</li>
+<li><strong>Create a group chat.</strong> Choose New Group and add your bot by its username. Add the bot to this group only.</li>
+<li><strong>Enable topics.</strong> Open the group’s settings, choose Edit and turn on Topics.</li>
+<li><strong>Make the bot an admin.</strong> In the group’s settings, open Administrators, add your bot and allow Manage Topics.</li>
+<li><strong>Connect the camera.</strong> Paste the token above, then select Save and connect. The camera finds the group and creates its own topic. If it cannot find the group, send <code>/start</code> in the group.</li>
+<li><strong>Turn on alerts.</strong> In the camera viewer, open Motion detection, check Notify Telegram on motion and select Save.</li>
+</ol>
+</details>
+</div>
 <button id="save" type="submit">Save and connect</button>
 </form>
 <p id="status" role="status" aria-live="polite"></p>
+<p id="telegram-status" role="status" aria-live="polite"></p>
 <p class="viewer-link" id="local-viewer" hidden>View locally: <a id="local-viewer-link"></a></p>
 <p class="viewer-link" id="remote-viewer" hidden>View on internet: <a id="remote-viewer-link" target="_blank" rel="noopener"></a></p>
 <script>
@@ -37,6 +58,7 @@ const cameraAccess=document.querySelector('#camera-access'),cameraPassword=docum
 const cameraPasswordOption=document.querySelector('#camera-password-option'),changeCameraPassword=document.querySelector('#change-camera-password');
 const localViewer=document.querySelector('#local-viewer'),localViewerLink=document.querySelector('#local-viewer-link');
 const remoteViewer=document.querySelector('#remote-viewer'),remoteViewerLink=document.querySelector('#remote-viewer-link');
+const telegramSetup=document.querySelector('#telegram-setup'),telegramToken=document.querySelector('#telegram-token'),telegramStatus=document.querySelector('#telegram-status');
 function showRemoteViewer(data){remoteViewer.hidden=true;if(typeof data.remote_url!=='string'||!/^https:\/\/[^\s/]+\/\S*[0-9A-F]{12}$/.test(data.remote_url))return;remoteViewerLink.href=data.remote_url;remoteViewerLink.textContent=data.remote_url;remoteViewer.hidden=false;}
 function showLocalViewer(data){showRemoteViewer(data);localViewer.hidden=true;if(typeof data.ip!=='string'||!data.local_url)return;const parts=data.ip.split('.');if(parts.length!==4||parts.some(part=>!/^\d{1,3}$/.test(part)||Number(part)>255))return;if(data.local_url!==`https://${data.ip}/`)return;localViewerLink.href=data.local_url;localViewerLink.textContent=data.local_url;localViewer.hidden=false;}
 let openingCamera=false;
@@ -67,6 +89,22 @@ function updateCameraPassword(){
     if(!show)cameraPassword.value='';
 }
 async function request(path,options={}){const response=await fetch(path,{cache:'no-store',...options});const data=await response.json();if(!response.ok){const error=Error(data.error||'Request failed');error.status=response.status;throw error;}return data;}
+// Shown after connecting, while the camera finds its group and creates its topic.
+function showTelegram(state){
+    const messages={
+        ready:'Telegram is ready. Turn on alerts in Motion detection in the camera viewer.',
+        searching:'Telegram token saved. Looking for your group…',
+        creating_topic:'Creating the camera topic in Telegram…',
+        topic_error:'Could not create the Telegram topic. Enable Topics and allow the bot to Manage Topics.',
+        disabled:'Telegram is disabled.',
+    };
+    telegramStatus.textContent=messages[state]||'';
+    if(['searching','creating_topic','topic_error'].includes(state))setTimeout(refreshTelegram,4000);
+}
+async function refreshTelegram(){
+    try{showTelegram((await request('/api/telegram')).state);}
+    catch(error){if(error.status===503||!error.status)setTimeout(refreshTelegram,4000);}
+}
 async function scan(){
     refresh.disabled=true;status.textContent='Scanning…';
     const previous=selectedNetwork(),wasManual=ssid.value==='manual';
@@ -75,7 +113,11 @@ async function scan(){
         cameraPasswordRequired=data.camera_password_required===true;
         cameraPasswordOption.hidden=cameraPasswordRequired||data.camera_password_saved!==true;
         if(cameraPasswordOption.hidden)changeCameraPassword.checked=false;
-        updateCameraPassword();networks=data.ssids;ssid.replaceChildren();
+        updateCameraPassword();
+        // Firmware without Telegram does not report its state.
+        telegramSetup.hidden=typeof data.telegram_state!=='string';telegramToken.disabled=telegramSetup.hidden;
+        telegramStatus.textContent=!telegramSetup.hidden&&data.telegram_state!=='disabled'?'Telegram is set up on this camera. Enter the token again to keep it; saving with the field empty disables it.':'';
+        networks=data.ssids;ssid.replaceChildren();
         const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent=networks.length?'Choose a network':'No networks found';placeholder.disabled=true;ssid.append(placeholder);
         networks.forEach((name,index)=>{const option=document.createElement('option');option.value=String(index);option.textContent=name;ssid.append(option);});
         const other=document.createElement('option');other.value='manual';other.textContent='Other network…';ssid.append(other);
@@ -83,11 +125,11 @@ async function scan(){
         status.textContent=networks.length?'Choose your network from the list.':'No networks found. Choose Other network to enter a hidden network.';
     }catch(error){status.textContent=error.message;}finally{refresh.disabled=false;}
 }
-async function watch(){try{const data=await request('/api/status');pollFailures=0;if(data.state==='connected'){showLocalViewer(data);status.textContent='Connected. Your settings are saved.';polling=false;return;}if(data.state==='provisioning'){status.textContent='Could not connect. Check the network name and password, then try again.';polling=false;save.disabled=false;refresh.disabled=false;return;}status.textContent='Connecting…';}catch(error){if(error.status){status.textContent=error.message;polling=false;save.disabled=false;refresh.disabled=false;}else{status.textContent='USB connection lost. Reconnect the camera and try again.';if(++pollFailures>=3){polling=false;save.disabled=false;refresh.disabled=false;}}}if(polling)setTimeout(watch,1500);}
+async function watch(){try{const data=await request('/api/status');pollFailures=0;if(data.state==='connected'){showLocalViewer(data);status.textContent='Connected. Your settings are saved.';polling=false;telegramToken.value='';showTelegram(data.telegram_state);return;}if(data.state==='provisioning'){status.textContent='Could not connect. Check the network name and password, then try again.';polling=false;save.disabled=false;refresh.disabled=false;return;}status.textContent='Connecting…';}catch(error){if(error.status){status.textContent=error.message;polling=false;save.disabled=false;refresh.disabled=false;}else{status.textContent='USB connection lost. Reconnect the camera and try again.';if(++pollFailures>=3){polling=false;save.disabled=false;refresh.disabled=false;}}}if(polling)setTimeout(watch,1500);}
 ssid.addEventListener('change',updateManual);
 changeCameraPassword.addEventListener('change',updateCameraPassword);
 refresh.addEventListener('click',scan);
-form.addEventListener('submit',async event=>{event.preventDefault();const name=selectedNetwork();if(!name){status.textContent='Choose a network or enter its name.';return;}save.disabled=true;refresh.disabled=true;status.textContent='Connecting…';try{await request('/api/connect',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...{ssid:name,password:password.value},...(!cameraPassword.disabled?{camera_password:cameraPassword.value}:{})})});password.value='';cameraPassword.value='';pollFailures=0;polling=true;setTimeout(watch,1000);}catch(error){status.textContent=error.message;save.disabled=false;refresh.disabled=false;}});
+form.addEventListener('submit',async event=>{event.preventDefault();const name=selectedNetwork();if(!name){status.textContent='Choose a network or enter its name.';return;}save.disabled=true;refresh.disabled=true;status.textContent='Connecting…';try{await request('/api/connect',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({...{ssid:name,password:password.value},...(!cameraPassword.disabled?{camera_password:cameraPassword.value}:{}),...(!telegramToken.disabled?{telegram_token:telegramToken.value}:{})})});password.value='';cameraPassword.value='';pollFailures=0;polling=true;setTimeout(watch,1000);}catch(error){status.textContent=error.message;save.disabled=false;refresh.disabled=false;}});
 scan();
 </script>
 </html>

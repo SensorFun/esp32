@@ -22,12 +22,15 @@ def provision(monkeypatch):
     return module
 
 
-def test_stdin_credentials_do_not_prompt_or_echo(provision, monkeypatch, capsys):
+@pytest.mark.parametrize('telegram', [False, True])
+def test_stdin_credentials_do_not_prompt_or_echo(provision, monkeypatch, capsys, telegram):
     writes = []
 
     class Console:
         def __init__(self, *args, **kwargs):
-            self.messages = iter((b'No saved Wi-Fi; waiting for USB provisioning', b'Local camera ready: https://192.0.2.1/'))
+            self.messages = iter((b'No saved Wi-Fi; waiting for USB provisioning',
+                                  b'Local camera ready: https://192.0.2.1/',
+                                  b'SENSORFUN_USB {"result":"telegram_', b'saved"}\n'))
 
         def __enter__(self):
             return self
@@ -42,12 +45,19 @@ def test_stdin_credentials_do_not_prompt_or_echo(provision, monkeypatch, capsys)
             writes.append(data)
 
     monkeypatch.setattr(provision.serial, 'Serial', Console)
-    monkeypatch.setattr(sys, 'argv', ['provision.py', '--port', 'synthetic-port', '--camera-password', '--credentials-stdin'])
+    argv = ['provision.py', '--port', 'synthetic-port', '--camera-password', '--credentials-stdin']
+    if telegram:
+        argv.append('--telegram-token')
+    monkeypatch.setattr(sys, 'argv', argv)
     # Synthetic test vectors only; preserve spaces instead of stripping passwords.
     lines = ['Example Test Network', ' synthetic-wifi-vector ', 'synthetic-camera-vector']
+    expected = [('wifi-provision\n' + '\n'.join(lines) + '\n').encode()]
+    if telegram:
+        lines.append('123:synthetic-bot-token')
+        expected.append(f'sensorfan-usb telegram set {lines[-1]}\n'.encode())
     monkeypatch.setattr(sys, 'stdin', io.StringIO('\n'.join(lines) + '\n'))
     provision.main()
-    assert writes == [('wifi-provision\n' + '\n'.join(lines) + '\n').encode()]
+    assert writes == expected
     output = capsys.readouterr()
     assert 'Provisioned;' in output.out
     assert output.err == ''

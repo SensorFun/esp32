@@ -14,6 +14,7 @@
 #include "cJSON.h"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
+#include "esp_log.h"
 #include "esp_random.h"
 #include "sdkconfig.h"
 
@@ -69,8 +70,7 @@ TelegramResult request(const std::string &bot_token, const char *method, const c
                        std::string_view prefix, Json &reply, int timeout_ms = request_timeout_ms,
                        const TelegramMedia *media = nullptr, std::string_view suffix = {}) {
     // Keep the token in one URL path segment.
-    if (bot_token.empty() ||
-        bot_token.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+    if (bot_token.find_first_not_of("0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
                                     "abcdefghijklmnopqrstuvwxyz:_-") != std::string::npos) {
         return {ESP_ERR_INVALID_ARG};
     }
@@ -132,7 +132,8 @@ TelegramResult request(const std::string &bot_token, const char *method, const c
     reply.reset(cJSON_ParseWithLengthOpts(body.c_str(), body.size() + 1, nullptr, true));
     if (status < 200 || status >= 300) {
         const auto *parameters = cJSON_GetObjectItemCaseSensitive(reply.get(), "parameters");
-        return {ESP_FAIL, status, positive_int(parameters, "retry_after")};
+        return {ESP_FAIL, status, positive_int(parameters, "retry_after"),
+                integer(parameters, "migrate_to_chat_id")};
     }
     if (!cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(reply.get(), "ok"))) {
         return {ESP_ERR_INVALID_RESPONSE, status};
@@ -148,9 +149,17 @@ TelegramResult post_json(const std::string &bot_token, const char *method, const
     return request(bot_token, method, "application/json", body.get(), reply, timeout_ms);
 }
 
+TelegramResult read_message_id(TelegramResult result, const cJSON *reply, int32_t *message_id) {
+    if (!result || !message_id) return result;
+    const int32_t sent_id = positive_int(cJSON_GetObjectItemCaseSensitive(reply, "result"), "message_id");
+    if (!sent_id) return {ESP_ERR_INVALID_RESPONSE, result.http_status};
+    *message_id = sent_id;
+    return result;
+}
+
 TelegramResult send_media(const std::string &bot_token, int64_t chat_id, const char *method,
                           const char *field, const TelegramMedia &media, size_t size_limit,
-                          const char *caption, int32_t thread_id, bool silent) {
+                          const char *caption, int32_t thread_id, bool silent, int32_t *message_id) {
     if (!valid_chat(chat_id) || !media.filename || !*media.filename || !media.read ||
         std::strspn(media.filename, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
                                     "0123456789._-") != std::strlen(media.filename) ||
@@ -183,7 +192,8 @@ TelegramResult send_media(const std::string &bot_token, int64_t chat_id, const c
     const std::string content_type = std::string("multipart/form-data; boundary=") + boundary;
     const std::string suffix = "\r\n" + delimiter + "--\r\n";
     Json reply(nullptr, cJSON_Delete);
-    return request(bot_token, method, content_type.c_str(), prefix, reply, 30000, &media, suffix);
+    const auto result = request(bot_token, method, content_type.c_str(), prefix, reply, 30000, &media, suffix);
+    return read_message_id(result, reply.get(), message_id);
 }
 
 const char *string_field(const cJSON *object, const char *key) {
@@ -232,7 +242,14 @@ void append_command(const cJSON *message, int64_t chat_id, const std::string &bo
 Telegram::Telegram(std::string bot_token, int64_t chat_id)
     : bot_token_(std::move(bot_token)), chat_id_(chat_id) {}
 
+bool Telegram::has_bot_token() const {
+    if (!bot_token_.empty()) return true;
+    ESP_LOGW("telegram", "Telegram is not connected. No bot token configured.");
+    return false;
+}
+
 TelegramResult Telegram::create_topic(const char *name, int32_t &thread_id) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
     if (!valid_chat(chat_id_) || !name || !*name) return {ESP_ERR_INVALID_ARG};
     const Json payload(cJSON_CreateObject(), cJSON_Delete);
     if (!payload || !cJSON_AddNumberToObject(payload.get(), "chat_id", chat_id_) ||
@@ -248,7 +265,9 @@ TelegramResult Telegram::create_topic(const char *name, int32_t &thread_id) cons
     return result;
 }
 
-TelegramResult Telegram::send_message(const char *text, int32_t thread_id, bool silent) const {
+TelegramResult Telegram::send_message(const char *text, int32_t thread_id, bool silent,
+                                      int32_t *message_id) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
     if (!valid_chat(chat_id_) || !text || !*text || thread_id < 0) return {ESP_ERR_INVALID_ARG};
     const Json payload(cJSON_CreateObject(), cJSON_Delete);
     if (!payload || !cJSON_AddNumberToObject(payload.get(), "chat_id", chat_id_) ||
@@ -258,22 +277,48 @@ TelegramResult Telegram::send_message(const char *text, int32_t thread_id, bool 
         return {ESP_ERR_NO_MEM};
     }
     Json reply(nullptr, cJSON_Delete);
-    return post_json(bot_token_, "sendMessage", payload.get(), reply);
+    const auto result = post_json(bot_token_, "sendMessage", payload.get(), reply);
+    return read_message_id(result, reply.get(), message_id);
 }
 
 TelegramResult Telegram::send_photo(const TelegramMedia &photo, const char *caption,
-                                    int32_t thread_id, bool silent) const {
+                                    int32_t thread_id, bool silent, int32_t *message_id) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
     return send_media(bot_token_, chat_id_, "sendPhoto", "photo", photo, 10 * 1024 * 1024,
-                      caption, thread_id, silent);
+                      caption, thread_id, silent, message_id);
 }
 
 TelegramResult Telegram::send_video(const TelegramMedia &video, const char *caption,
-                                    int32_t thread_id, bool silent) const {
+                                    int32_t thread_id, bool silent, int32_t *message_id) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
     return send_media(bot_token_, chat_id_, "sendVideo", "video", video, 50 * 1024 * 1024,
-                      caption, thread_id, silent);
+                      caption, thread_id, silent, message_id);
+}
+
+TelegramResult Telegram::send_document(const TelegramMedia &document, const char *caption,
+                                       int32_t thread_id, bool silent, int32_t *message_id) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
+    return send_media(bot_token_, chat_id_, "sendDocument", "document", document, 50 * 1024 * 1024,
+                      caption, thread_id, silent, message_id);
+}
+
+TelegramResult Telegram::delete_message(int32_t message_id) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
+    if (!valid_chat(chat_id_) || message_id <= 0) return {ESP_ERR_INVALID_ARG};
+    const Json payload(cJSON_CreateObject(), cJSON_Delete);
+    if (!payload || !cJSON_AddNumberToObject(payload.get(), "chat_id", chat_id_) ||
+        !cJSON_AddNumberToObject(payload.get(), "message_id", message_id)) return {ESP_ERR_NO_MEM};
+
+    Json reply(nullptr, cJSON_Delete);
+    const auto result = post_json(bot_token_, "deleteMessage", payload.get(), reply);
+    if (result && !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(reply.get(), "result"))) {
+        return {ESP_ERR_INVALID_RESPONSE, result.http_status};
+    }
+    return result;
 }
 
 TelegramResult Telegram::get_bot_username(std::string &username) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
     Json reply(nullptr, cJSON_Delete);
     const auto result = request(bot_token_, "getMe", "application/json", "{}", reply);
     if (!result) return result;
@@ -283,8 +328,50 @@ TelegramResult Telegram::get_bot_username(std::string &username) const {
     return result;
 }
 
+TelegramResult Telegram::discover_group(int64_t &chat_id) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
+    Json reply(nullptr, cJSON_Delete);
+    const auto result = request(bot_token_, "getUpdates", "application/json", "{\"limit\":8}", reply);
+    if (!result) return result;
+    const auto *updates = cJSON_GetObjectItemCaseSensitive(reply.get(), "result");
+    if (!cJSON_IsArray(updates)) return {ESP_ERR_INVALID_RESPONSE, result.http_status};
+
+    std::vector<int64_t> groups;
+    std::vector<int64_t> migrated_groups;
+    const cJSON *update;
+    cJSON_ArrayForEach(update, updates) {
+        const auto *membership = cJSON_GetObjectItemCaseSensitive(update, "my_chat_member");
+        const auto *event = membership ? membership : cJSON_GetObjectItemCaseSensitive(update, "message");
+        const auto *chat = cJSON_GetObjectItemCaseSensitive(event, "chat");
+        const std::string_view type = string_field(chat, "type");
+        int64_t id = integer(chat, "id");
+        if (id >= 0 || (type != "group" && type != "supergroup")) continue;
+        const int64_t migrated_from = integer(event, "migrate_from_chat_id");
+        const int64_t migrated_to = integer(event, "migrate_to_chat_id");
+        // Telegram may report the same migration from both chats. Keep the
+        // original group's position and ignore later events for its old ID.
+        const int64_t previous_id = migrated_from < 0 ? migrated_from : id;
+        const int64_t current_id = migrated_to < 0 ? migrated_to : id;
+        if (previous_id != current_id) {
+            std::replace(groups.begin(), groups.end(), previous_id, current_id);
+            migrated_groups.push_back(previous_id);
+            id = current_id;
+        }
+        if (std::find(migrated_groups.begin(), migrated_groups.end(), id) != migrated_groups.end()) continue;
+        const auto *member = cJSON_GetObjectItemCaseSensitive(membership, "new_chat_member");
+        const std::string_view status = string_field(member, "status");
+        if (status == "left" || status == "kicked" ||
+            cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(member, "is_member"))) {
+            groups.erase(std::remove(groups.begin(), groups.end(), id), groups.end());
+        } else if (std::find(groups.begin(), groups.end(), id) == groups.end()) groups.push_back(id);
+    }
+    chat_id = groups.empty() ? 0 : groups.front();
+    return result;
+}
+
 TelegramResult Telegram::poll_commands(const std::string &bot_username, int64_t offset,
                                        TelegramCommandBatch &batch, int wait_seconds) const {
+    if (!has_bot_token()) return {ESP_ERR_INVALID_STATE};
     if (!valid_chat(chat_id_) || bot_username.empty() || offset < 0 || offset > max_telegram_id ||
         wait_seconds < 0 || wait_seconds > 30) return {ESP_ERR_INVALID_ARG};
 

@@ -3,6 +3,7 @@
 #include "motion_detector.h"
 #include "camera_controls.h"
 #include "recorder.h"
+#include "telegram_alerts.h"
 #include "esp_heap_caps.h"
 #include "esp_attr.h"
 #include "esp_log.h"
@@ -64,6 +65,7 @@ const Field kFields[] = {
     {"smoothing", "Smoothing", "detection", "", "Blurs the analysis image before measuring flow to reduce sensor noise, in proportion to the cell size (light about 10%, strong about 20% of a cell).", Kind::select, 0, 0, 1, kSmoothing, std::size(kSmoothing), FIELD_INT(smoothing)},
     {"trigger_seconds", "Motion duration", "detection", "s", "Motion must last this long before recording starts.", Kind::number, RANGE(trigger_seconds), nullptr, 0, FIELD_FLOAT(trigger_seconds)},
     {"overlay", "Show motion in preview", "detection", "", "Highlight moving cells over the live picture.", Kind::boolean, 0, 1, 1, nullptr, 0, FIELD_BOOL(overlay)},
+    {"notify_telegram", "Notify Telegram on motion", "detection", "", "Send a full-resolution picture when motion is confirmed. Set the bot token in USB provisioning.", Kind::boolean, 0, 1, 1, nullptr, 0, FIELD_BOOL(notify_telegram)},
     {"record", "Record to SD card", "recording", "", "Store a clip while motion lasts, at the selected camera resolution.", Kind::boolean, 0, 1, 1, nullptr, 0, FIELD_BOOL(record)},
     {"post_seconds", "Keep recording", "recording", "s", "Continue this long after motion stops.", Kind::number, RANGE(post_seconds), nullptr, 0, FIELD_INT(post_seconds)},
     {"max_clip_seconds", "Maximum clip length", "recording", "s", "Longer motion continues in a new clip.", Kind::number, RANGE(max_clip_seconds), nullptr, 0, FIELD_INT(max_clip_seconds)},
@@ -85,6 +87,7 @@ int64_t job_time = 0;  // Capture time of the frame in job.
 // Frames are not analysed this long after the sensor restarts.
 constexpr int64_t kSettleUs = 1000000;
 int64_t seen_restart = 0;  // Worker only.
+int64_t last_telegram_motion = 0;  // Motion event start, worker only.
 constexpr int64_t kStreamingAnalysisIntervalUs = 125000;  // Reserve camera time for live video.
 int64_t last_analysis_job = 0;  // Worker only.
 // Average JPEG size at the current stream resolution, measured by the worker.
@@ -224,6 +227,9 @@ cJSON *describe(const char *error = nullptr, bool saved = false) {
         cJSON_AddStringToObject(item, "type", field.kind == Kind::boolean ? "boolean" : field.kind == Kind::select ? "select" : "number");
         if (*field.unit) cJSON_AddStringToObject(item, "unit", field.unit);
         cJSON_AddStringToObject(item, "help", field.help);
+        if (!strcmp(field.name, "notify_telegram") && !telegram_alerts::configured()) {
+            cJSON_AddBoolToObject(item, "disabled", true);
+        }
         if (field.kind == Kind::number) {
             cJSON_AddNumberToObject(item, "min", field.min);
             cJSON_AddNumberToObject(item, "max", field.max);
@@ -424,6 +430,16 @@ void motion_feed(const camera_fb_t *frame, bool streaming) {
     }
     // Motion recording can take frames independently of the analysis cadence.
     recorder_feed(frame, s);
+
+    const uint32_t destination = s.notify_telegram && !settling ? telegram_alerts::destination() : 0;
+    if (destination) {
+        const auto event = motion_activity();
+        if (event.since != last_telegram_motion && now - event.last <= event.gap &&
+            event.confirmed(now, s.trigger_seconds) &&
+            telegram_alerts::queue_jpeg(destination, frame->buf, frame->len)) {
+            last_telegram_motion = event.since;
+        }
+    }
 }
 
 motion::Activity motion_activity() {
@@ -443,6 +459,7 @@ cJSON *motion_status(bool include_overlay) {
     {
         Lock guard;
         cJSON_AddBoolToObject(status, "enabled", settings.enabled);
+        cJSON_AddBoolToObject(status, "telegram_configured", telegram_alerts::configured());
         // Viewers warn over the picture when motion should record but the card cannot.
         cJSON_AddBoolToObject(status, "record", settings.record);
         cJSON_AddBoolToObject(status, "analysis_suspended", suspended);

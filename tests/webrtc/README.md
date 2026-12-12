@@ -25,6 +25,12 @@ esptool and Node dependencies. Docker must be running, and Chromium must already
 be installed at `browser` in `tests/webrtc/config/e2e.yaml`.
 The built-in SensorFun signaling service must be reachable.
 
+The Telegram end-to-end test uses a real Telegram topic and runs without a
+board. Set `bot_token`, `chat_id`, and `thread_id` in `tests/.secrets/e2e.yaml`.
+The test sends a silent message through the C++ client and deletes it by its returned
+message ID, even if a routing assertion fails. Run it on its own with
+`python -m pytest -s tests/webrtc/e2e/test_telegram_delivery.py`.
+
 The launcher builds the firmware once for each device and runs both hardware
 tests before building firmware for the next device. It uses the order in
 `tests/webrtc/config/e2e.yaml` or the order of repeated `--device` arguments.

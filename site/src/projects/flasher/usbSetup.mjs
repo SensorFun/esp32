@@ -103,6 +103,11 @@ const json = (status, body) => new Response(JSON.stringify(body), { status, head
 // with the same JSON the setup access point returns. onConnected receives the
 // local viewer address and the remote viewer address (if any); onFinish runs when the page's "open camera" link is used.
 export function usbSetupApi(session, { onConnected, onFinish }) {
+  let pendingTelegram = null;
+  const sendTelegram = command => session.send(`telegram ${command}`, reply => !reply.status &&
+    (['busy', 'invalid'].includes(reply.result) ||
+      (typeof reply.result === 'string' && reply.result.startsWith('telegram_'))), 4500);
+
   return async function request(path, options = {}) {
     const method = (options.method || 'GET').toUpperCase();
     const signal = options.signal;
@@ -113,9 +118,11 @@ export function usbSetupApi(session, { onConnected, onFinish }) {
       for (;;) {
         const reply = await session.send('scan', reply => ['scan', 'busy', 'scan_failed'].includes(reply.result), 12000);
         if (reply?.result === 'scan') {
+          const telegram = await sendTelegram('status');
           return json(200, { ssids: Array.isArray(reply.ssids) ? reply.ssids.filter(name => typeof name === 'string') : [],
             camera_password_required: reply.camera_password_required === true,
-            camera_password_saved: reply.camera_password_saved === true });
+            camera_password_saved: reply.camera_password_saved === true,
+            ...(telegram?.result === 'telegram_status' ? { telegram_state: telegram.telegram } : {}) });
         }
         if (reply?.result === 'scan_failed') return json(503, { error: 'Scan failed' });
         if (!reply) throw TypeError('The camera did not answer over USB.');
@@ -125,9 +132,17 @@ export function usbSetupApi(session, { onConnected, onFinish }) {
     }
     if (method === 'POST' && path === '/api/connect') {
       const body = new URLSearchParams(options.body);
+      const token = body.get('telegram_token');
+      if (token && (token.length > 128 || !/^[0-9]+:[A-Za-z0-9_-]+$/.test(token))) {
+        return json(400, { error: 'Enter the bot token from BotFather or leave it empty.' });
+      }
+      body.delete('telegram_token');
       const reply = await session.send(`wifi ${body}`, reply => !reply.status && reply.result !== 'scan', 4500);
       if (!reply) throw TypeError('The camera did not answer over USB.');
-      if (reply.result === 'pending') return json(202, { state: 'connecting' });
+      if (reply.result === 'pending') {
+        pendingTelegram = token;
+        return json(202, { state: 'connecting' });
+      }
       if (reply.result === 'busy') return json(409, { error: 'Connection already in progress' });
       return json(400, { error: 'Check Wi-Fi credentials, camera password (12–96 bytes)' });
     }
@@ -136,14 +151,32 @@ export function usbSetupApi(session, { onConnected, onFinish }) {
       if (!reply) throw TypeError('The camera did not answer over USB.');
       if (reply.result === 'pending' || (reply.result === 'saved' && !ipv4(reply.ip))) return json(200, { state: 'connecting' });
       if (reply.result === 'saved') {
+        let telegramState;
+        if (pendingTelegram !== null) {
+          const telegram = await sendTelegram(pendingTelegram ? `set ${pendingTelegram}` : 'clear');
+          pendingTelegram = null;
+          if (telegram?.result !== 'telegram_saved') {
+            return json(503, { error: 'Wi-Fi connected, but the camera could not save Telegram settings. Try again.' });
+          }
+          telegramState = telegram.telegram;
+        }
         const url = `https://${reply.ip}/`;
         const remote = typeof reply.remote_url === 'string' && /^https:\/\/[^\s/]+\/\S*[0-9A-F]{12}$/.test(reply.remote_url) ? reply.remote_url : '';
         onConnected?.(url, remote);
-        return json(200, { state: 'connected', ip: reply.ip, local_url: url, ...(remote ? { remote_url: remote } : {}) });
+        return json(200, { state: 'connected', ip: reply.ip, local_url: url,
+          ...(remote ? { remote_url: remote } : {}),
+          ...(telegramState ? { telegram_state: telegramState } : {}) });
       }
+      pendingTelegram = null;
       if (reply.result === 'restored') return json(409, { error: 'Could not join the new Wi-Fi network. The camera reconnected to its saved network.' });
       if (reply.result === 'storage_error') return json(500, { error: 'Could not save Wi-Fi settings; try again' });
       return json(200, { state: 'provisioning' });
+    }
+    if (method === 'GET' && path === '/api/telegram') {
+      const reply = await sendTelegram('status');
+      if (!reply || reply.result === 'busy') return json(503, { error: 'The camera is still starting. Try again.' });
+      if (reply.result !== 'telegram_status') return json(404, { error: 'Telegram setup is unavailable on this firmware.' });
+      return json(200, { state: reply.telegram });
     }
     if (method === 'POST' && path === '/api/finish') {
       onFinish?.();

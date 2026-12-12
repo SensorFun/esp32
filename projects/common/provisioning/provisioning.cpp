@@ -48,6 +48,7 @@ std::atomic<const char *> usb_result{"idle"};
 EventGroupHandle_t events = nullptr;
 QueueHandle_t requests = nullptr;
 esp_netif_t *station_netif = nullptr;
+bool (*usb_handler)(const char *) = nullptr;
 
 template<typename T> void wipe(T &credentials) {
     volatile unsigned char *bytes = reinterpret_cast<volatile unsigned char *>(&credentials);
@@ -324,6 +325,10 @@ extern "C" esp_err_t provisioning_submit_credentials(const char *ssid, const cha
     return provisioning_submit_credentials_with_camera(ssid, password, nullptr);
 }
 
+extern "C" void provisioning_set_usb_handler(bool (*handler)(const char *command)) {
+    usb_handler = handler;
+}
+
 extern "C" void provisioning_usb_command(const char *command) {
     const std::string_view input(command);
     auto reply = [](const char *result) {
@@ -350,6 +355,7 @@ extern "C" void provisioning_usb_command(const char *command) {
         return;
     }
     if (!requests || state.load() == State::starting) { reply("busy"); return; }
+    if (usb_handler && usb_handler(command)) return;
     if (submitting.exchange(true)) { reply("busy"); return; }
     if (input == "scan") {
         // A camera password is only required while none is saved, so

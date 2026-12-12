@@ -84,6 +84,29 @@ clear saved Wi-Fi/camera settings and return to provisioning. Only the previous
 public signaling membership ID is retained so the camera can release its own
 stale room slot after reprovisioning.
 
+### Telegram motion alerts
+
+In the USB **Provision WebRTC** popup, enter the BotFather token in **Telegram
+bot token (optional)**. It is saved with the other settings by **Save and
+connect**. Expand **How to set up Telegram** below the field for the steps to
+create the bot and group, enable **Topics** and make the bot an administrator
+with **Manage Topics**. The camera uses recent updates
+to find the group, then creates a topic named after its MAC address in the same
+12-character format as the viewer. It stores the group and topic IDs on the
+board to reuse after reboot. If the bot joined more than a day ago, send a
+message the bot can receive in the group to generate a fresh update.
+Saving with the field empty disables Telegram and removes its saved
+configuration, so enter the token again whenever you reprovision the camera.
+For initial setup from the terminal, add `--telegram-token` to
+`tools/provision.py` to enter the token at a hidden prompt.
+
+In the camera viewer, open **Motion detection**, check **Notify Telegram on
+motion**, and select **Save** to keep it after reboot. Once motion meets the
+configured **Motion duration**, the camera posts an original JPEG at the
+current capture resolution with the caption **Motion detected** in its topic.
+Telegram receives the JPEG as a file to preserve its resolution. The alert
+works without an SD card. Recording previews still use small thumbnails.
+
 ## Camera controls
 
 Each sensor's profile is its frame grabber family's shared settings plus its own

@@ -12,6 +12,10 @@
 #include "common/telegram.h"
 #include "esp_http_client.h"
 
+namespace {
+bool allow_http = false;
+}
+
 struct HttpClient {
     esp_http_client_config_t config;
     std::string content_type;
@@ -23,6 +27,7 @@ struct HttpClient {
 };
 
 HttpClient *esp_http_client_init(const esp_http_client_config_t *config) {
+    assert(allow_http);
     assert(std::string_view(config->host) == "api.telegram.org");
     assert(config->transport_type == HTTP_TRANSPORT_OVER_SSL);
     assert(config->method == HTTP_METHOD_POST);
@@ -92,6 +97,7 @@ int main(int argc, char **argv) {
     if (argc != 7) return 2;
     std::string bot_token;
     if (!std::getline(std::cin, bot_token)) return 2;
+    allow_http = !bot_token.empty();
     const common::Telegram telegram(bot_token, std::stoll(argv[2]));
     const std::string_view action(argv[1]);
     int64_t value = std::stoll(argv[4]);
@@ -100,13 +106,18 @@ int main(int argc, char **argv) {
     std::string username;
     common::TelegramCommandBatch batch;
 
-    if (action == "create") {
+    if (action == "create" || action == "migrate") {
         auto thread = static_cast<int32_t>(value);
         result = telegram.create_topic(argv[3], thread);
-        value = thread;
-    } else if (action == "send") {
-        result = telegram.send_message(argv[3], value, silent);
-    } else if (action == "photo" || action == "video") {
+        value = action == "migrate" ? result.migrate_to_chat_id : thread;
+    } else if (action == "send" || action == "send_id") {
+        int32_t message_id = 0;
+        result = telegram.send_message(argv[3], value, silent,
+                                       action == "send_id" ? &message_id : nullptr);
+        if (action == "send_id") value = message_id;
+    } else if (action == "delete") {
+        result = telegram.delete_message(value);
+    } else if (action == "photo" || action == "video" || action == "document") {
         const auto close_file = [](FILE *handle) { fclose(handle); };
         std::unique_ptr<FILE, decltype(close_file)> file(fopen(argv[6], "rb"), close_file);
         if (!file || fseek(file.get(), 0, SEEK_END) != 0) return 2;
@@ -121,10 +132,13 @@ int main(int argc, char **argv) {
             },
             file.get(),
         };
-        result = action == "photo" ? telegram.send_photo(media, argv[3], value, silent)
-                                   : telegram.send_video(media, argv[3], value, silent);
+        if (action == "photo") result = telegram.send_photo(media, argv[3], value, silent);
+        else if (action == "video") result = telegram.send_video(media, argv[3], value, silent);
+        else result = telegram.send_document(media, argv[3], value, silent);
     } else if (action == "identity") {
         result = telegram.get_bot_username(username);
+    } else if (action == "discover") {
+        result = telegram.discover_group(value);
     } else if (action == "poll") {
         result = telegram.poll_commands(argv[3], value, batch, std::stoi(argv[6]));
         value = batch.next_offset;

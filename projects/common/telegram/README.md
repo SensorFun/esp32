@@ -33,6 +33,11 @@ retry requests. A topic creation request that times out may already have
 created the topic, so check before retrying. The caller owns credential
 storage and the saved topic ID.
 
+Use `send_document` to attach an original file, such as a JPEG at its full
+resolution. Pass an `int32_t *` as the final argument to a send method to
+receive the sent message ID. Use `delete_message(id)` to
+delete that specific message from the configured chat.
+
 ## Photos and videos
 
 Call `send_photo(media, caption, thread_id, silent)` for a photo or

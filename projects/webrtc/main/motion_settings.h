@@ -16,6 +16,7 @@ struct MotionSettings {
     int smoothing = motion_config::smoothing;    // 0 off, 1 light, 2 strong; scales with the cell size.
     float trigger_seconds = motion_config::trigger_seconds;
     bool overlay = motion_config::overlay;
+    bool notify_telegram = motion_config::notify_telegram;
     bool record = motion_config::record;
     int post_seconds = motion_config::post_seconds;
     int max_clip_seconds = motion_config::max_clip_seconds;

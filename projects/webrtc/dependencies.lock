@@ -102,5 +102,5 @@ direct_dependencies:
 - espressif/media_lib_sal
 - idf
 manifest_hash: 88ad0ac2739e223077228c381950ac4617559ed9628c0c747e00bae46804fbbf
-target: esp32
+target: esp32s3
 version: 3.0.0

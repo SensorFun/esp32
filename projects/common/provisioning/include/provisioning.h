@@ -18,6 +18,9 @@ esp_err_t provisioning_submit_credentials_with_camera(const char *ssid, const ch
 // USB setup commands (status, scan, wifi, password). Replies are printed as
 // SENSORFUN_USB <json> lines for the local serial client.
 void provisioning_usb_command(const char *command);
+// Register once before starting provisioning. Return true for commands the
+// project handled (and replied to over USB).
+void provisioning_set_usb_handler(bool (*handler)(const char *command));
 
 #ifdef __cplusplus
 }

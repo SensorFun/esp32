@@ -173,7 +173,7 @@ function defineElements() {
       const form = this.shadowRoot.querySelector('form'), settings = {};
       for (const field of this.fields()) {
         const control = form.elements[field.name];
-        if (!control || (field.type === 'number' && (!control.checkValidity() || control.value === ''))) continue;
+        if (!control || control.disabled || (field.type === 'number' && (!control.checkValidity() || control.value === ''))) continue;
         settings[field.name] = field.type === 'boolean' ? control.checked : field.type === 'select' ? field.options[Number(control.value)].value : Number(control.value);
       }
       return settings;
@@ -260,6 +260,10 @@ function defineElements() {
       const box = this.shadowRoot.querySelector('.live');
       if (!box || !this.status) return;
       const s = this.status;
+      const telegram = this.shadowRoot.querySelector('input[name=notify_telegram]');
+      if (telegram && !this.pending && typeof s.telegram_configured === 'boolean') {
+        telegram.disabled = !s.telegram_configured;
+      }
       for (const [name, max] of Object.entries(s.limits || {})) {
         const control = this.shadowRoot.querySelector(`form [name="${CSS.escape(name)}"]`);
         if (control && Number(control.max) !== max) this.showLimit(control, max);
@@ -386,6 +390,7 @@ function defineElements() {
           } else label.append(control);
         }
         control.name = field.name;
+        control.disabled = field.disabled === true;
         control.setAttribute('aria-label', field.label);
         if (isPercentSpeed) control.setAttribute('aria-describedby', 'speed-equivalent');
         if (field.name === 'record') control.setAttribute('aria-describedby', 'recording-warning');

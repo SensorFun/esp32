@@ -8,6 +8,7 @@ import sys
 
 from hydra import compose, initialize_config_dir
 import pytest
+import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 TESTS_CONFIG = ROOT / "tests" / "webrtc" / "config"
@@ -40,7 +41,11 @@ def pytest_runtest_logreport(report):
 def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
-    redact = credential_redactor(os.environ.get(name) for name in BOARD_CREDENTIAL_ENV)
+    telegram = getattr(item, 'funcargs', {}).get('telegram_credentials')
+    secrets = [os.environ.get(name) for name in BOARD_CREDENTIAL_ENV]
+    if telegram:
+        secrets.append(telegram[0])
+    redact = credential_redactor(secrets)
     report.sections = [(name, redact(content)) for name, content in report.sections]
     if report.longrepr is not None:
         original = report.longreprtext
@@ -151,3 +156,19 @@ def board_credentials():
         return tuple(Secret(os.environ[name]) for name in BOARD_CREDENTIAL_ENV)
     except KeyError:
         raise pytest.UsageError("Run hardware tests with tests/webrtc/boards_test.sh") from None
+
+
+@pytest.fixture(scope="session")
+def telegram_credentials():
+    try:
+        settings = yaml.safe_load((ROOT / "tests/.secrets/e2e.yaml").read_text()) or {}
+        token = Secret(settings["bot_token"])
+        chat_id = int(settings["chat_id"])
+        thread_id = int(settings["thread_id"])
+    except (FileNotFoundError, KeyError):
+        pytest.skip("Set bot_token, chat_id and thread_id in tests/.secrets/e2e.yaml")
+    except (OSError, TypeError, ValueError, yaml.YAMLError):
+        pytest.fail("Could not read valid Telegram credentials", pytrace=False)
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not (0 < abs(chat_id) < (1 << 52)) or not (0 < thread_id < (1 << 31)):
+        pytest.fail("Telegram credentials require a valid bot token, group ID and topic ID", pytrace=False)
+    return token, chat_id, thread_id

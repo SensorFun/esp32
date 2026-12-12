@@ -1,5 +1,6 @@
-idf_component_register(SRCS "diagnostics.cpp" "main.cpp" "camera_controls.cpp" "camera_frames.cpp" "remote_signaling.cpp" "camera_signaling.cpp" "remote_auth.cpp" "peer_receive.c" "peer_send.c" "camera_poll.c" "optical_flow.cpp" "motion_detector.cpp" "motion_jpeg.c" "avi_writer.cpp" "motion.cpp" "recorder.cpp" "recording_thumbnail.cpp" "sd_card.cpp" INCLUDE_DIRS "." "${CMAKE_BINARY_DIR}"
+idf_component_register(SRCS "diagnostics.cpp" "main.cpp" "camera_controls.cpp" "camera_frames.cpp" "remote_signaling.cpp" "camera_signaling.cpp" "remote_auth.cpp" "peer_receive.c" "peer_send.c" "camera_poll.c" "optical_flow.cpp" "motion_detector.cpp" "motion_jpeg.c" "avi_writer.cpp" "motion.cpp" "recorder.cpp" "recording_thumbnail.cpp" "sd_card.cpp" "telegram_alerts.cpp" INCLUDE_DIRS "." "${CMAKE_BINARY_DIR}"
     REQUIRES spi_flash espcoredump camera_access apprtc_signal application provisioning tls_identity esp_https_server esp_peer esp32-camera cjson esp_new_jpeg esp_timer esp_wifi media_lib_sal esp_websocket_client mbedtls nvs_flash esp_jpeg fatfs sdmmc esp_driver_sdmmc esp_netif
+    PRIV_REQUIRES telegram
     EMBED_TXTFILES "viewer.html" "../../common/camera_ui/settings.js" "../../common/camera_ui/motion.js" "../../common/camera_ui/logs.js")
 target_compile_options(${COMPONENT_LIB} PRIVATE "$<$<COMPILE_LANGUAGE:CXX>:-include${BOARD_HEADER}>")
 if(DEFINED ENV{CAMERA_SIGNALING_API_SECRET})
