@@ -38,6 +38,7 @@ struct Image {
     uint32_t version;
     uint8_t *jpeg;
     size_t length;
+    time_t captured_at;
 };
 enum class State { disabled, searching, creating_topic, topic_error, ready };
 std::atomic<State> state{State::disabled};
@@ -196,6 +197,13 @@ void worker(void *) {
         const auto motion = motion_settings();
         if (image.version != current_version || image.version != destination() ||
             !motion.enabled || !motion.notify_telegram) continue;
+        std::tm utc{};
+        char caption[40];
+        if (!gmtime_r(&image.captured_at, &utc) ||
+            !std::strftime(caption, sizeof(caption), "Motion %Y-%m-%d %H:%M:%S UTC", &utc)) {
+            diagnostic_event("warning", "Could not format the Telegram image timestamp");
+            continue;
+        }
         struct Reader { const uint8_t *data; size_t remaining; } reader{jpeg.get(), image.length};
         const common::TelegramMedia media{
             "motion.jpg", image.length,
@@ -210,7 +218,7 @@ void worker(void *) {
             &reader,
         };
         // Send as a file so Telegram keeps the original camera JPEG.
-        const auto result = telegram.send_document(media, "Motion detected", current.thread_id);
+        const auto result = telegram.send_document(media, caption, current.thread_id);
         if (!result) {
             if (result.migrate_to_chat_id &&
                 save_group(current, current_version, result.migrate_to_chat_id)) continue;
@@ -308,10 +316,11 @@ bool queue_jpeg(uint32_t destination_version, const uint8_t *jpeg, size_t length
         return false;
     }
     if (destination_version != current || !jpeg || !length || !uxQueueSpacesAvailable(images)) return false;
+    const time_t captured_at = time(nullptr);
     auto *copy = static_cast<uint8_t *>(heap_caps_malloc(length, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
     if (!copy) return false;
     std::memcpy(copy, jpeg, length);
-    const Image image{destination_version, copy, length};
+    const Image image{destination_version, copy, length, captured_at};
     if (xQueueSend(images, &image, 0) == pdTRUE) return true;
     heap_caps_free(copy);
     return false;

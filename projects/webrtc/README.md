@@ -103,7 +103,8 @@ For initial setup from the terminal, add `--telegram-token` to
 In the camera viewer, open **Motion detection**, check **Notify Telegram on
 motion**, and select **Save** to keep it after reboot. Once motion meets the
 configured **Motion duration**, the camera posts an original JPEG at the
-current capture resolution with the caption **Motion detected** in its topic.
+current capture resolution with the caption `Motion YYYY-MM-DD HH:MM:SS UTC`
+using the frame's capture time.
 Telegram receives the JPEG as a file to preserve its resolution. The alert
 works without an SD card. Recording previews still use small thumbnails.
 
