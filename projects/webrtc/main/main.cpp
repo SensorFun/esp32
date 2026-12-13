@@ -46,6 +46,7 @@
 
 namespace {
 constexpr char TAG[] = "local_webrtc";
+constexpr int64_t REBOOT_INTERVAL_US = 24 * 60 * 60 * 1000000LL;
 // Data-channel message payload for video and downloads. Each message costs one
 // pass through esp_peer's SCTP and DTLS send path, so larger messages spend less
 // time per byte there; SCTP still splits each into MTU-sized datagrams.
@@ -715,8 +716,11 @@ void worker(common::Application &app) {
     };
     int64_t next_app = 0;
     for (;;) {
-        if (reboot_at && esp_timer_get_time() >= reboot_at) {
-            ESP_LOGI(TAG, "Reboot requested by an authenticated viewer");
+        const int64_t uptime = esp_timer_get_time();
+        const int64_t reboot_deadline = reboot_at ? reboot_at : REBOOT_INTERVAL_US;
+        if (uptime >= reboot_deadline) {
+            ESP_LOGI(TAG, "%s", reboot_at ? "Reboot requested by an authenticated viewer" :
+                                           "Restarting after 24 hours of uptime");
             recorder_pause(true);  // Finalize any open SD clip before restarting.
             esp_restart();
         }

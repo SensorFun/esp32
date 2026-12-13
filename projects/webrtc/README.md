@@ -78,6 +78,10 @@ during the pauses.
    keeps the single session for up to 5 minutes without any message; then the
    camera disconnects it.
 
+The board restarts automatically after 24 hours of uptime, even while Wi-Fi is
+disconnected. It finalizes any open SD recording before restarting. The timer
+starts again on every boot.
+
 Certificates change after a reboot. Saved Wi-Fi settings
 survive ordinary reboots. The existing `wifi-reset` and physical setup reset
 clear saved Wi-Fi/camera settings and return to provisioning. Only the previous
