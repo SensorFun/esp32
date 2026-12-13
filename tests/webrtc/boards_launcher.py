@@ -8,6 +8,7 @@ import argparse
 import fcntl
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -15,7 +16,8 @@ import tempfile
 
 import yaml
 
-from conftest_helpers import BOARD_CREDENTIAL_ENV, compose_config, credential_redactor
+from conftest_helpers import (BOARD_CREDENTIAL_ENV, BOARD_TELEGRAM_TOKEN_ENV,
+                              compose_config, credential_redactor)
 import wifi_link
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -72,6 +74,11 @@ def credentials(values=None):
         if not minimum <= len(value.encode('utf-8')) <= maximum:
             raise RuntimeError(f'{key} must be {minimum}–{maximum} UTF-8 bytes')
         env[name] = value
+    token = values.get('bot_token', '')
+    if not isinstance(token, str) or (token and (len(token) > 128 or
+                                              not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', token))):
+        raise RuntimeError('bot_token must be a valid Telegram bot token or an empty string')
+    env[BOARD_TELEGRAM_TOKEN_ENV] = token
     return env
 
 

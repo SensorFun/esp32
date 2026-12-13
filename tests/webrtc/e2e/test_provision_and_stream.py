@@ -22,6 +22,7 @@ tools/signal_server/.secrets or any other board's saved provisioning.
 from collections import deque
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import re
 import secrets
@@ -93,6 +94,51 @@ def reset_to_setup(port):
         assert_no_access_point(wait_for(console, 'wifi:mode', 'No saved Wi-Fi; waiting for USB provisioning', timeout=60))
     finally:
         console.close()
+
+
+def provision_telegram(port, token):
+    with serial.Serial(baudrate=115200, timeout=.2, write_timeout=3) as console:
+        console.port = port
+        console.dtr = console.rts = False
+        console.open()
+
+        def exchange(command):
+            console.write(f'sensorfan-usb telegram {command}\n'.encode('ascii'))
+            deadline = time.monotonic() + 4
+            buffer = b''
+            prefix = b'SENSORFUN_USB '
+            while time.monotonic() < deadline:
+                buffer += console.read(4096)
+                lines = buffer.split(b'\n')
+                buffer = lines.pop()
+                for line in lines:
+                    if prefix not in line:
+                        continue
+                    try:
+                        reply = json.loads(line.split(prefix, 1)[1])
+                    except ValueError:
+                        continue
+                    if reply.get('result', '').startswith('telegram_'):
+                        return reply
+            return {}
+
+        for _ in range(3):
+            if exchange('status').get('result') == 'telegram_status':
+                break
+        else:
+            raise RuntimeError('The board did not answer the Telegram USB status command')
+        reply = exchange(f'set {token}')
+        if reply.get('result') != 'telegram_saved':
+            raise RuntimeError('The board did not confirm saving the Telegram bot token')
+        deadline = time.monotonic() + 90
+        state = reply.get('telegram')
+        while state != 'ready' and time.monotonic() < deadline:
+            time.sleep(2)
+            state = exchange('status').get('telegram', state)
+        if state == 'searching':
+            raise RuntimeError('The board could not discover the Telegram group. Send a message the bot can receive.')
+        if state != 'ready':
+            raise RuntimeError(f'Telegram did not become ready on the board (state: {state})')
 
 
 def provision_in_browser(url, browser_path, port, ssid, wifi_password, camera_password):
@@ -262,7 +308,7 @@ def discover(port, lines, camera_id):
     return local[1], console
 
 
-def test_provision_and_stream(board, board_credentials, tmp_path):
+def test_provision_and_stream(board, board_credentials, board_bot_token, tmp_path):
     device, port = board['device'], board['port']
     wifi_ssid, wifi_password, camera_password = board_credentials
 
@@ -329,15 +375,18 @@ def test_provision_and_stream(board, board_credentials, tmp_path):
         run([sys.executable, 'tests/webrtc/manual/check_camera_settings.py', '--url', local_url,
              '--port', port, '--browser', board['browser'], '--password-stdin'],
             stage='Settings persistence and defaults', input=camera_password + '\n', text=True)
+        settings_check_started = False
+        if board_bot_token:
+            print('Saving Telegram provisioning on the board…', flush=True)
+            provision_telegram(port, board_bot_token)
+            print('Telegram is ready and will remain enabled on the board.', flush=True)
         print('PASS: fresh flash, USB-only provisioning, password-protected local and remote streaming, '
               'settings saved across reboots, Reset to Default live only, defaults saved', flush=True)
     except Exception:
         print('USB diagnostics:', flush=True)
+        redact = credential_redactor((*board_credentials, board_bot_token))
         for line in diagnostics:
-            for value in (wifi_ssid, wifi_password, camera_password):
-                if value:
-                    line = line.replace(value, '<redacted>')
-            print(' ', line, flush=True)
+            print(' ', redact(line), flush=True)
         if settings_check_started:
             # A failed run must not leave its test settings saved on the board.
             stop.set()

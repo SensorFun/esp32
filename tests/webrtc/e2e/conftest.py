@@ -16,7 +16,7 @@ sys.path.insert(0, str(ROOT / "python"))
 from esp32_workspace.flashing import detect_port  # noqa: E402
 
 sys.path.insert(0, str(TESTS_CONFIG.parent))
-from conftest_helpers import BOARD_CREDENTIAL_ENV, credential_redactor  # noqa: E402
+from conftest_helpers import BOARD_CREDENTIAL_ENV, BOARD_TELEGRAM_TOKEN_ENV, credential_redactor  # noqa: E402
 
 _terminal = None
 
@@ -42,7 +42,7 @@ def pytest_runtest_makereport(item, call):
     outcome = yield
     report = outcome.get_result()
     telegram = getattr(item, 'funcargs', {}).get('telegram_credentials')
-    secrets = [os.environ.get(name) for name in BOARD_CREDENTIAL_ENV]
+    secrets = [os.environ.get(name) for name in (*BOARD_CREDENTIAL_ENV, BOARD_TELEGRAM_TOKEN_ENV)]
     if telegram:
         secrets.append(telegram[0])
     redact = credential_redactor(secrets)
@@ -159,16 +159,22 @@ def board_credentials():
 
 
 @pytest.fixture(scope="session")
+def board_bot_token():
+    return Secret(os.environ.get(BOARD_TELEGRAM_TOKEN_ENV, ""))
+
+
+@pytest.fixture(scope="session")
 def telegram_credentials():
     try:
         settings = yaml.safe_load((ROOT / "tests/.secrets/e2e.yaml").read_text()) or {}
         token = Secret(settings["bot_token"])
-        chat_id = int(settings["chat_id"])
         thread_id = int(settings["thread_id"])
     except (FileNotFoundError, KeyError):
-        pytest.skip("Set bot_token, chat_id and thread_id in tests/.secrets/e2e.yaml")
+        pytest.skip("Set bot_token and thread_id in tests/.secrets/e2e.yaml")
     except (OSError, TypeError, ValueError, yaml.YAMLError):
         pytest.fail("Could not read valid Telegram credentials", pytrace=False)
-    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not (0 < abs(chat_id) < (1 << 52)) or not (0 < thread_id < (1 << 31)):
-        pytest.fail("Telegram credentials require a valid bot token, group ID and topic ID", pytrace=False)
-    return token, chat_id, thread_id
+    if not token:
+        pytest.skip("Telegram is disabled in tests/.secrets/e2e.yaml")
+    if len(token) > 128 or not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not 0 < thread_id < (1 << 31):
+        pytest.fail("Telegram credentials require a valid bot token and topic ID", pytrace=False)
+    return token, thread_id

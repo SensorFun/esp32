@@ -26,9 +26,10 @@ be installed at `browser` in `tests/webrtc/config/e2e.yaml`.
 The built-in SensorFun signaling service must be reachable.
 
 The Telegram end-to-end test uses a real Telegram topic and runs without a
-board. Set `bot_token`, `chat_id`, and `thread_id` in `tests/.secrets/e2e.yaml`.
-The test sends a silent message through the C++ client and deletes it by its returned
-message ID, even if a routing assertion fails. Run it on its own with
+board. Set `bot_token` and `thread_id` in `tests/.secrets/e2e.yaml`. The test
+discovers the group from recent bot updates, sends a silent message through
+the C++ client, and deletes it by its returned message ID, even if a routing
+assertion fails. Run it on its own with
 `python -m pytest -s tests/webrtc/e2e/test_telegram_delivery.py`.
 
 The launcher builds the firmware once for each device and runs both hardware
@@ -43,11 +44,17 @@ GC0308). Motion detection and SD recording are switched off live (not saved)
 for those readings and switched back afterwards. It also runs local camera password checks (plain
 HTTP closed; no frames or settings without authentication; wrong password
 rejected), three HTTPS reboot/reconnect cycles, and a settings persistence check with
-three reboots. Each board leaves with default settings:
+three reboots. Each board leaves with default camera and motion settings:
 a passing run ends with Reset to Default and Save, a run that fails during the
 settings check attempts to restore them before it reports, and every run starts with `wifi-reset`, which
 also erases saved camera and motion settings. A failure on one board does not cancel
 the other board; the launcher exits unsuccessfully if any board fails.
+If the secrets file contains `bot_token`, the last hardware test saves it
+on each board and waits until its Telegram topic is ready. The camera
+discovers the group from recent bot updates. If the group is missing from
+the updates, send a group message the bot can receive before running the suite.
+The initial board reset clears the previous topic ID, so the board can
+create a new topic for its MAC address.
 Each run prints the path to its full log and JUnit report under ignored
 `build/board-tests/`. Failure summaries name the failed stage; the log retains
 the detailed browser and USB diagnostics. Report directories are private.
@@ -85,12 +92,14 @@ connection is deleted afterwards. If no Wi-Fi adapter is up, the launcher loads
 `wifi_module` from `tests/webrtc/config/e2e.yaml` and unloads it again at the end.
 It runs as root (or a user allowed to use `nmcli` and `modprobe`).
 
-Create the ignored `tests/.secrets/e2e.yaml` file with three quoted strings:
+Create the ignored `tests/.secrets/e2e.yaml` file with the board credentials:
 
 ```yaml
 wifi_ssid: "your Wi-Fi network"
 wifi_password: "your Wi-Fi password"
 camera_password: "your camera password"
+# Optional Telegram credential.
+bot_token: ""
 ```
 
 The launcher reads this file once and passes the credentials to the workers

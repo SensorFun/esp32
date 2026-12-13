@@ -11,6 +11,7 @@ def compose_config(config_dir, config_name, overrides=()):
 
 
 BOARD_CREDENTIAL_ENV = ('E2E_WIFI_SSID', 'E2E_WIFI_PASSWORD', 'E2E_CAMERA_PASSWORD')
+BOARD_TELEGRAM_TOKEN_ENV = 'E2E_TELEGRAM_BOT_TOKEN'
 
 
 def expect_wifi_join(setup, *, timeout):
