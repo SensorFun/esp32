@@ -20,7 +20,8 @@ def test_telegram_sends_and_deletes_its_own_message(telegram_credentials, tmp_pa
 
     error, status, _, chat_id = run_client(executable, telegram_request, token, 0, "discover", "")
     assert (error, status) == (0, 200), "Telegram group discovery failed"
-    assert chat_id < 0, "No recent group update was available for the Telegram bot"
+    assert chat_id < 0, ("No recent group update was available for the Telegram bot; "
+                         "post a message mentioning the bot in the test group, then run again")
 
     sent = {}
 

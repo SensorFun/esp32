@@ -13,6 +13,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
+import urllib.request
+import json
 
 import yaml
 
@@ -82,6 +86,51 @@ def credentials(values=None):
     return env
 
 
+TELEGRAM_WAIT_SECONDS = 15 * 60
+
+
+def telegram_group_seen(token, wait=0):
+    """Whether the bot has a pending update from a group, waiting up to `wait` s.
+
+    Without an offset getUpdates acknowledges nothing, so the board and the
+    tests still see the same updates afterwards.
+    """
+    request = urllib.request.Request(
+        f'https://api.telegram.org/bot{token}/getUpdates',
+        data=json.dumps({'limit': 8, 'timeout': wait}).encode(),
+        headers={'Content-Type': 'application/json'})
+    with urllib.request.urlopen(request, timeout=wait + 15) as response:
+        updates = json.load(response).get('result') or []
+    for update in updates:
+        event = update.get('my_chat_member') or update.get('message') or {}
+        chat = event.get('chat') or {}
+        if chat.get('type') in ('group', 'supergroup') and chat.get('id', 0) < 0:
+            return True
+    return False
+
+
+def wait_for_telegram_group(token):
+    # Bots learn their group only from updates, which Telegram keeps for 24
+    # hours: wait for someone to post in the group before the run starts.
+    try:
+        if telegram_group_seen(token):
+            print('Telegram: the bot has a recent message from its group.', flush=True)
+            return
+        print('Telegram: the bot has no recent message from its group. Post a message mentioning the bot '
+              '(for example "@YourBot hi") in the test group; the tests start when it arrives. '
+              'Press Ctrl+C to stop.', flush=True)
+        deadline = time.monotonic() + TELEGRAM_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            if telegram_group_seen(token, wait=50):
+                print('Telegram: group message received.', flush=True)
+                return
+        print(f'Telegram: no group message after {TELEGRAM_WAIT_SECONDS // 60} minutes; '
+              'continuing, the Telegram tests will fail.', flush=True)
+    except (OSError, ValueError) as error:
+        # Never print the request URL: it contains the bot token.
+        print(f'Telegram: could not check the bot for group messages ({type(error).__name__}); continuing.', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--device', action='append', help='Limit to a configured device; repeat to select several')
@@ -149,6 +198,9 @@ def main():
         reports.mkdir(parents=True, exist_ok=True)
         report = Path(tempfile.mkdtemp(prefix='run-', dir=reports))
         print(f'Full test report: {report / "run.log"}', flush=True)
+        # Waits for a group message before the boards are touched.
+        if board_env[BOARD_TELEGRAM_TOKEN_ENV]:
+            wait_for_telegram_group(board_env[BOARD_TELEGRAM_TOKEN_ENV])
         wifi = wifi_link.connect(board_env['E2E_WIFI_SSID'], board_env['E2E_WIFI_PASSWORD'],
                                  config.get('wifi_module'), ROOT / 'build/board-tests/wifi.lock')
         print(f'Running board tests in order: {", ".join(devices)}', flush=True)

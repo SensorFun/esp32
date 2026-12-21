@@ -841,8 +841,8 @@ with sync_playwright() as p:
         recordings.get_by_role('button', name='Close', exact=True).click()
         expect(recordings.locator('.clip-bar')).to_have_count(0)
         expect(rows.nth(2)).to_be_focused()
-        # Playback uses the camera preview as the file loads. Its controls
-        # stay under the selected row.
+        # Playback uses the camera preview as the file loads. A clip picked
+        # on the timeline gets its controls right under the timeline.
         # The two morning clips are 3 s apart: zoom in until they separate.
         zoom_in, zoom_out = recordings.get_by_role('button', name='Zoom in', exact=True), recordings.get_by_role('button', name='Zoom out', exact=True)
         expect(zoom_out).to_be_disabled()
@@ -854,7 +854,8 @@ with sync_playwright() as p:
         segments.nth(0).click()
         expect(recorded_preview).to_be_visible()
         page.wait_for_function("()=>{const i=document.querySelector('.recorded-preview, #recorded-preview');return i?.complete&&i.naturalWidth===320}")
-        expect(recordings.locator('li.selected > button.clip + .clip-bar')).to_be_visible()
+        expect(recordings.locator('.timeline + .clip-bar')).to_be_visible()
+        expect(recordings.locator('li.selected .clip-bar')).to_have_count(0)
         assert page.evaluate("document.querySelector('[data-testid=remote-image], #preview').src") == live
         expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
         expect(segments.nth(0)).to_have_class(re.compile(r'\bselected\b'))
@@ -864,6 +865,13 @@ with sync_playwright() as p:
         # Like a timeline, playback continues with the day's next clip.
         expect(rows.nth(1)).to_have_attribute('aria-pressed', 'true', timeout=20000)
         expect(recordings.locator('li.selected > button.clip strong')).to_contain_text('10:15:03')
+        expect(recordings.locator('.timeline + .clip-bar')).to_be_visible()
+        # Scrolling the timeline while it plays: the playhead leaves it there.
+        scroller = recordings.locator('.scroller')
+        scroller.dispatch_event('pointerdown')
+        scroller.evaluate('(scroller) => { scroller.scrollLeft = 0; }')
+        page.wait_for_timeout(1000)
+        assert scroller.evaluate('(scroller) => scroller.scrollLeft') == 0
         page.wait_for_function("motionHarness.state.commands.filter(c=>c.op==='recording_download').length===2")
         expect(recordings.get_by_role('button', name='Play', exact=True)).to_be_visible(timeout=20000)  # The day's last clip has ended.
         assert page.evaluate("motionHarness.state.commands.filter(c=>c.op==='recording_download').length") == 2
@@ -877,6 +885,11 @@ with sync_playwright() as p:
         page.mouse.click(box['x'] + 2, box['y'] + box['height'] / 2)
         expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
         expect(recordings.locator('.transfer')).to_be_hidden(timeout=15000)
+        # Clicking the selected clip's row brings its controls to the row.
+        rows.nth(2).click()
+        expect(rows.nth(2)).to_have_attribute('aria-pressed', 'true')
+        expect(recordings.locator('li.selected > button.clip + .clip-bar')).to_be_visible()
+        expect(recordings.locator('.timeline + .clip-bar')).to_have_count(0)
         with page.expect_download() as download:
             recordings.get_by_role('button', name='Download', exact=True).click()
         assert re.fullmatch(r'camera-2026-11-1\d_\d\d-\d\d-00\.avi', download.value.suggested_filename), download.value.suggested_filename

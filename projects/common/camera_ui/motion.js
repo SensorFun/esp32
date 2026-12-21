@@ -450,11 +450,18 @@ function defineElements() {
     return date.toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric', ...(year === today.getFullYear() ? {} : { year: 'numeric' }) });
   }
   const HOUR = 3600000;
+  const FOLLOW_PAUSE = 10000;  // ms the playhead leaves a scrolled timeline alone.
 
   class Recordings extends HTMLElement {
     constructor() {
       super(); this.attachShadow({ mode: 'open' });
       this.list = null; this.transfer = null; this.cache = null; this.player = null; this.selected = null;
+      // Where the selected clip's controls show: under the timeline when the
+      // clip was picked there, otherwise in its row of the list.
+      this.barAt = 'row';
+      // When the person last scrolled the timeline: the playhead stops
+      // pulling it back for a while so they can look around.
+      this.userScrolledAt = 0;
       this.playMode = false;
       // The clip index and details are loaded only while the SD card tab is
       // visible: on a card with thousands of clips each request holds up the
@@ -922,7 +929,7 @@ function defineElements() {
           head.style.left = `${(at - view.from) / (view.to - view.from) * 100}%`;
           const scroller = head.closest('.scroller'), x = (at - view.from) / (view.to - view.from) * scroller.scrollWidth;
           const right = scroller.scrollLeft + scroller.clientWidth;
-          if (x < scroller.scrollLeft || x > right) {
+          if ((x < scroller.scrollLeft || x > right) && Date.now() - this.userScrolledAt > FOLLOW_PAUSE) {
             const margin = scroller.clientWidth / 8;
             const left = x < scroller.scrollLeft ? x - margin : x - scroller.clientWidth + margin;
             scroller.scrollTo({ left, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
@@ -1010,6 +1017,8 @@ function defineElements() {
       };
       tools.append(span, zoomButton('−', 'Zoom out', 1 / 2, this.zoom <= 1), zoomButton('+', 'Zoom in', 2, this.zoom >= maxZoom));
       const scroller = document.createElement('div'); scroller.className = 'scroller';
+      const scrolled = () => { this.userScrolledAt = Date.now(); };
+      for (const type of ['pointerdown', 'wheel', 'touchstart', 'keydown']) scroller.addEventListener(type, scrolled, { passive: true });
       const canvas = document.createElement('div'); canvas.className = 'canvas'; canvas.style.width = `${this.zoom * 100}%`;
       const track = document.createElement('div'); track.className = 'track';
       track.setAttribute('role', 'group'); track.setAttribute('aria-label', `Timeline of ${dayLabel(day.key)}: select a clip to play it`);
@@ -1033,6 +1042,9 @@ function defineElements() {
       }
       const head = document.createElement('div'); head.className = 'playhead'; head.hidden = true; track.append(head);
       track.onclick = event => {
+        // Picking a clip here keeps its controls next to the timeline, and
+        // the playhead may follow it again.
+        this.barAt = 'timeline'; this.userScrolledAt = 0;
         const segment = event.target.closest('.segment');
         if (segment && event.detail === 0) { this.playAt(segment.dataset.name, 0); return; }  // Keyboard: from the start.
         const rect = track.getBoundingClientRect();
@@ -1119,6 +1131,8 @@ function defineElements() {
       this.thumbnailRows.clear();
       this.thumbnailVisible.clear();
       const focused = this.shadowRoot.activeElement?.dataset?.focus;
+      // Keep the date tabs where the person scrolled them; playback renders often.
+      const daysScroll = this.shadowRoot.querySelector('nav.days')?.scrollLeft;
       const center = this.center ?? this.visibleCenter();
       this.center = null;
       this.view = null;
@@ -1156,6 +1170,7 @@ function defineElements() {
         .clip-bar input[type=range]:disabled::-webkit-slider-thumb{opacity:0}
         .clip-bar input[type=range]:disabled::-moz-range-thumb{opacity:0}
         .clip-bar>.actions{display:flex;flex-wrap:nowrap;gap:8px}
+        .clip-bar.below-timeline{margin:0 0 14px;border:1px solid #00d4cb;border-radius:8px}
         .time{font-variant-numeric:tabular-nums;color:#b7c9ab}.time:empty{display:none}
         dialog{background:#17201a;color:#e4eadd;border:1px solid #8c4a3d;border-radius:10px;padding:22px;width:min(440px,calc(100vw - 32px))}dialog::backdrop{background:#000b}
         dialog h3{color:#ffb1a6;font-size:18px}dialog p{line-height:1.6;color:#d0dcc6;margin:0 0 18px}button.erase{background:#c4473a;border-color:#c4473a;color:#fff}
@@ -1193,11 +1208,15 @@ function defineElements() {
         tab.onclick = () => { if (this.day !== day.key) { this.closeClip(); this.day = day.key; this.zoom = 1; this.center = null; this.render(); } };
         tabs.append(tab);
       }
+      if (daysScroll !== undefined) tabs.scrollLeft = daysScroll;
       const day = days.find(entry => entry.key === this.day);
       if (day) {
         panel.setAttribute('aria-label', dayLabel(day.key));
         this.requestDetails(day.names);
         if (day.key) panel.append(this.timeline(day));
+        if (this.selected && this.barAt === 'timeline' && day.names.includes(this.selected)) {
+          const bar = this.clipBar(this.selected); bar.classList.add('below-timeline'); panel.append(bar);
+        }
       }
       const items = document.createElement('ul');
       for (const name of day?.names.slice().reverse() || []) {
@@ -1219,9 +1238,13 @@ function defineElements() {
         row.append(title, details);
         const selected = name === this.selected;
         row.setAttribute('aria-pressed', String(selected));
-        row.onclick = () => this.select(selected ? null : name);
+        row.onclick = () => {
+          // A clip picked on the timeline brings its controls to its row; otherwise the row toggles.
+          if (selected && this.barAt === 'timeline') { this.barAt = 'row'; this.render(); return; }
+          this.barAt = 'row'; this.select(selected ? null : name);
+        };
         item.append(row);
-        if (selected) { item.className = 'selected'; item.append(this.clipBar(name)); }
+        if (selected) { item.className = 'selected'; if (this.barAt !== 'timeline') item.append(this.clipBar(name)); }
         items.append(item);
       }
       if (!day) {
